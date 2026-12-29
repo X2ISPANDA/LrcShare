@@ -210,6 +210,6 @@ export async function sendInviteActivationEmail({ user, url }) {
     title: '激活贡献者账号',
     intro: `你好，${user.name || '贡献者'}。你是 LrcShare 的历史贡献者，我们已为你预建了账号。点击下方按钮设置登录密码，即可激活账号并接管你的作品归属。`,
     actionText: '激活账号',
-    note: '链接 30 天内有效，仅可使用一次。如果没收到本邮件，请检查垃圾箱；如有疑问请联系站长 lrcshare@qq.com。如果这不是你本人的操作，请忽略此邮件，不要转发链接。',
+    note: '链接 30 天内有效，仅可使用一次。如果没收到本邮件，请检查垃圾箱；如有疑问请联系站长 service@lrcshare.com。如果这不是你本人的操作，请忽略此邮件，不要转发链接。',
   })
 }

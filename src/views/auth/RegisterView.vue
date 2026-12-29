@@ -72,7 +72,7 @@
           <p>
             如果您是历史贡献者且曾在本站留下邮箱，请查收收件箱（含垃圾箱）中的 LrcShare 激活邮件，点击邮件中的链接设置密码即可激活账号。
             未留下邮箱或找不到激活邮件，请邮件联系站长
-            <a href="mailto:lrcshare@qq.com" class="font-medium text-pink-600 hover:underline">lrcshare@qq.com</a>
+            <a href="mailto:service@lrcshare.com" class="font-medium text-pink-600 hover:underline">service@lrcshare.com</a>
             获取激活链接。
           </p>
         </div>

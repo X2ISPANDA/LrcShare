@@ -37,10 +37,18 @@ if (fs.existsSync(v4Env)) {
 }
 
 // ── Phase 顺序（跟 dump 里一致，restore 必须严格按这个顺序） ──
+const OPTIONAL_TABLES = new Set(['contributors_retired_20261222'])
+
+function isMissingRelationError(error) {
+  const code = error?.code || error?.details?.code
+  return code === '42P01' || code === 'PGRST205' ||
+    /Could not find the table|relation ["\w.]+ does not exist/i.test(error?.message || '')
+}
+
 const PHASE_ORDER = [
   'settings', 'artists', 'albums', 'sponsors',
   'articles', 'friend_categories', 'mail_logs',
-  'api_keys', 'banned_ips',
+  'api_keys', 'banned_ips', 'contributors_retired_20261222',
   'album_contributors', 'songs', 'song_secrets',
   'song_contributors', 'lyric_versions', 'song_lyric_doubts',
   'song_lyric_lines',
@@ -462,8 +470,25 @@ async function restoreToSupabase(dump, opts) {
       continue
     }
 
+    // 可选归档表在目标库已 DROP 时跳过；不能让旧备份恢复因该表中断。
+    if (OPTIONAL_TABLES.has(table) && !opts.backup) {
+      const { error: probeError } = await supabase.from(table).select('id', { head: true, count: 'exact' }).limit(1)
+      if (probeError && isMissingRelationError(probeError)) {
+        console.log('目标库不存在，跳过可选归档表 ⏭️')
+        continue
+      }
+      if (probeError) throw probeError
+    }
+
     // ── --backup 模式：用 pg 直连（TRUNCATE + INSERT），不走 REST API ──
     if (opts.backup && pgClient) {
+      if (OPTIONAL_TABLES.has(table)) {
+        const { rows: relationRows } = await pgClient.query('SELECT to_regclass($1) AS regclass', [`public.${table}`])
+        if (!relationRows[0]?.regclass) {
+          console.log('目标库不存在，跳过可选归档表 ⏭️')
+          continue
+        }
+      }
       if (opts.truncate) {
         await pgClient.query(`TRUNCATE TABLE "${table}" RESTART IDENTITY CASCADE`)
       }

@@ -48,6 +48,8 @@ const PHASE_1 = [
   'mail_logs',
   'api_keys',
   'banned_ips',
+  // 已归档的旧贡献者表：仅在观察期内存在时导出；将来 DROP 后自动跳过。
+  'contributors_retired_20261222',
 ]
 // Phase 2 — 依赖根表
 const PHASE_2 = [
@@ -78,6 +80,20 @@ const PHASE_6 = [
 ]
 
 const ALL_TABLES = [...PHASE_1, ...PHASE_2, ...PHASE_3, ...PHASE_4, ...PHASE_5, ...PHASE_6]
+// 归档表有观察期，DROP 后不再存在；不能因其缺失让每日备份失败。
+const OPTIONAL_TABLES = new Set(['contributors_retired_20261222'])
+
+function isMissingRelationError(error) {
+  let current = error
+  const visited = new Set()
+  while (current && typeof current === 'object' && !visited.has(current)) {
+    visited.add(current)
+    if (current.code === '42P01' || current.code === 'PGRST205') return true
+    if (/Could not find the table|relation ["\w.]+ does not exist/i.test(current.message || '')) return true
+    current = current.cause
+  }
+  return false
+}
 
 const OSS_PREFIX = process.env.OSS_DB_BACKUP_PREFIX || 'db-backup'
 const DRY_RUN = process.argv.includes('--dry-run')
@@ -258,6 +274,10 @@ async function main() {
       totalRows += rows.length
       console.log(`${rows.length} 行 ✅`)
     } catch (error) {
+      if (OPTIONAL_TABLES.has(table) && isMissingRelationError(error)) {
+        console.log('不存在，按已退役归档表跳过 ⏭️')
+        continue
+      }
       process.stdout.write('\n')
       console.error(`  ❌ ${table} 导出失败，终止本次备份：`)
       console.error(formatDumpError(error))

@@ -21,6 +21,19 @@ export interface ChangelogDate {
 
 export const changelog: ChangelogDate[] = [
   {
+    "date": "2026-12-29",
+    "entries": [
+      {
+        "title": "全站联系邮箱统一更换为 service@lrcshare.com",
+        "body": "站长联系邮箱由 lrcshare@qq.com 统一更换为 service@lrcshare.com：登录 / 注册页「联系站长」邮件链接、贡献者激活邀请邮件中的联系文案、API 文档（使用要求 / 快速开始）的 Key 申请邮箱、关于页内容（邮件投稿 / 帮忙制作 / 联系我们 / 侵权投诉）同步更新；后台系统设置 admin_email 一并切换，审核结果邮件底部的联系邮箱与新投稿通知的收件人均改为新邮箱；站长贡献者资料（ct_owner）的公开联系邮箱同步更新。SMTP 发信账号与各账号的登录邮箱保持不变，发信能力与登录不受影响。"
+      },
+      {
+        "title": "灾备备份补充已归档贡献者表",
+        "body": "数据库冷备与恢复清单加入 contributors_retired_20261222，避免归档资料在备份中遗漏；该表属于观察期内的可选归档表，将来正式删除后，备份会自动跳过，恢复到已删除该表的目标库时也不会因此中断。"
+      }
+    ]
+  },
+  {
     "date": "2026-12-24",
     "entries": [
       {
