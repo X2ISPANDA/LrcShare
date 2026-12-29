@@ -51,7 +51,20 @@ SQL 另在事务内检查 `identity.auth_user` 与归档表均至少 1 行含旧
 - SQL SHA256：`e467fd993c68c4ca460a19c86680f983e60afe369b8628131f47553da420bc0f`；
 - 事务摘要：`admin_email=service@lrcshare.com`、`ct_owner.contact_value.email=service@lrcshare.com`，关于页/账号表/归档表旧邮箱剩余均为 0；
 - 独立 REST 复核：关于页旧邮箱 0 处、新邮箱 4 处，`admin_email=service@lrcshare.com`；identity 与归档表以事务后置读回为准；
-- 执行前完整备份：`db-backup/20261229005700.json.gz`（public 22 表 + identity 11 表，60,995 行；含归档表 43 行），本地 `backup/latest.json.gz` 亦有副本。
+- 执行前完整备份：`db-backup/20261229005700.json.gz`（public 22 表 + identity 11 表，60,995 行；含归档表 43 行），本地 `backup/latest.json.gz` 亦有副本；备份包已成功解压解析，identity 含 50 个用户。
+
+### 发布与线上验收记录（2026-12-29）
+
+- 发布提交：`357e815`（cherry-pick 到最新 `origin/main`，保留 main 已有的 `db-restore.mjs` 序列修复；未把 feature 分支其他差异带入 main）；
+- GitHub Pages：`Deploy to GitHub Pages` run `52421980359` conclusion=success；
+- Netlify `lrcshare-mail`：deploy `6b3306f1a06001d75b639459` state=ready，commit=`357e815`；
+- `https://lrcshare.com/about`：旧邮箱 0、新邮箱 12；
+- `https://lrcshare.com/post/about`：旧邮箱 0、新邮箱 13；
+- 线上登录 chunk `LoginView-CZRZmX2V.js`、注册 chunk `RegisterView-DUvmEjzX.js`：均无旧邮箱、含新邮箱；
+- API 文档 `guide/quickstart.html`、`guide/requirements.html`：均旧邮箱 0、新邮箱 2；
+- 主站 `npm run build`、`vue-tsc --noEmit` 均通过；
+- 测试邮件经 QQ SMTP 发送到 `service@lrcshare.com`：SMTP `accepted` 且无拒收，**是否最终送达站长邮箱仍需人工收信确认**；
+- 已知非本次范围问题：直接请求 `/login`、`/register` 的 GitHub Pages 静态 URL 返回 404 页面（客户端路由 chunk 本身已发布且文案正确）；VitePress 全量 `docs:build` 受未跟踪 `docs/code-review/REPORT-batch-17.md` 模板错误及后续渲染错误阻塞，本次未修改该报告，线上既有 API 文档页面已验证更新。
 
 ## 四、发布与验收
 
