@@ -1,8 +1,7 @@
 /** 评论回复邮件：只通知被回复者本人，且其已验证邮箱、未关闭通知。 */
-import nodemailer from 'nodemailer'
 import { getAuthPool } from './auth-db.mjs'
+import { getSmtp } from './smtp-config.mjs'
 
-let transporter = null
 let notifyColumnCheck = null
 
 async function notifyPreferenceExpression() {
@@ -28,23 +27,6 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;')
 }
 
-function getTransporter() {
-  if (transporter) return transporter
-  const host = process.env.AUTH_SMTP_HOST
-  const user = process.env.AUTH_SMTP_USER
-  const pass = process.env.AUTH_SMTP_PASS
-  if (!host || !user || !pass) return null
-  const port = Number.parseInt(process.env.AUTH_SMTP_PORT || '465', 10)
-  transporter = nodemailer.createTransport({
-    host,
-    port,
-    secure: port === 465,
-    requireTLS: port === 587,
-    auth: { user, pass },
-  })
-  return transporter
-}
-
 export async function sendCommentReplyNotification({ replyRow, replierName }) {
   try {
     if (!replyRow?.reply_to_account_id || replyRow.reply_to_account_id === replyRow.author_account_id) return
@@ -57,15 +39,15 @@ export async function sendCommentReplyNotification({ replyRow, replierName }) {
     )
     const recipient = result.rows[0]
     if (!recipient?.emailVerified || recipient.notify_comment_reply === false) return
-    const mailer = getTransporter()
-    if (!mailer) return // 未配置认证 SMTP 的环境跳过，不影响评论主流程。
+    const { transporter: mailer, config } = await getSmtp()
+    if (!mailer) return // 未配置 SMTP 时跳过，不影响评论主流程。
 
     const appOrigin = (process.env.AUTH_APP_ORIGIN || process.env.URL || '').replace(/\/+$/, '')
     if (!appOrigin) return
     const path = String(replyRow.thread_path || '/').split(/[?#]/, 1)[0]
     const link = `${appOrigin}${path}`
     const content = String(replyRow.content || '').slice(0, 500)
-    const from = process.env.AUTH_SMTP_FROM || process.env.AUTH_SMTP_USER
+    const from = config.user
     await mailer.sendMail({
       from,
       to: recipient.email,

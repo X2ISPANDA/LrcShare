@@ -24,6 +24,14 @@ export const changelog: ChangelogDate[] = [
     "date": "2026-12-29",
     "entries": [
       {
+        "title": "站长联系邮箱改回 lrcshare@qq.com",
+        "body": "此前全站联系邮箱切换为 service@lrcshare.com，但该地址由 Cloudflare Email Routing 承担收信转发（MX 指向 cloudflare.net），不具备发信能力，作为发件地址需额外采购 Google Workspace 或第三方发信服务。现统一改回 lrcshare@qq.com：登录 / 注册页「联系站长」、系统设置 admin_email（审核邮件页脚与新投稿通知收件人）、关于页正文、站长贡献者公开联系方式同步回退。账号登录邮箱与 SMTP 发信账号不受影响。"
+      },
+      {
+        "title": "账号邮件与评论通知复用系统设置的 SMTP 配置",
+        "body": "修复重置密码、邮箱验证、换绑邮箱、评论回复通知四类邮件在服务器迁移后静默失效的问题：这些邮件原先读取 AUTH_SMTP_* 环境变量，而迁移后的运行环境未携带该项，导致发信直接抛错；Better Auth 为防邮箱枚举仍返回成功，用户只看到「已发送」却收不到信。现将 SMTP 配置统一到系统设置表，与投稿 / 审核邮件共用同一份来源，后台改一次即对全部邮件生效；加载失败不缓存，便于配置修复后立即恢复。"
+      },
+      {
         "title": "开放 API 后端迁移至自建网关，新增调用配额与用量审计",
         "body": "api.lrcshare.com 由 Cloudflare Worker 迁移到自建 Node 运行时，端点、鉴权方式（X-API-Key + catalog 下发的 session_token）与返回结构保持不变。新增每个 Key 的每日 / 每分钟调用配额，超限返回 429 并附 Retry-After；被拒请求单独入账，区分「未带 Key」「未登记的 Key」「超出配额」三类，后台可查用量明细。IP 封禁改由网关在处理链入口读取黑名单，仍是纯 IP 粒度，不影响同一 Key 下其他 IP 的正常调用。"
       },

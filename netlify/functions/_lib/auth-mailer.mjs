@@ -1,12 +1,14 @@
 /**
- * 账号认证邮件：验证邮箱、重置密码。
+ * 账号认证邮件：验证邮箱、重置密码、换绑邮箱。
  *
- * 必须显式配置 AUTH_SMTP_*，不读取生产 mailer 的 settings，避免 v4 测试环境
- * 误用生产发信配置。收件人只来自 Better Auth 已创建的用户，不接受任意 to。
+ * SMTP 配置统一从 Supabase settings 表读取（见 smtp-config.mjs），不再依赖 AUTH_SMTP_* 环境变量：
+ * 迁移到单机后 api.env 未携带这些变量，导致账号类邮件全部静默失败。
+ * 环境隔离仍由 SUPABASE_URL 保证——指向哪个库就读哪个库的 settings。
+ * 收件人只来自 Better Auth 已创建的用户，不接受任意 to。
  */
 import { createHash } from 'node:crypto'
-import nodemailer from 'nodemailer'
 import { getAuthPool } from './auth-db.mjs'
+import { getSmtp } from './smtp-config.mjs'
 
 const RESEND_WINDOW_SECONDS = 60
 
@@ -78,25 +80,6 @@ async function releaseSendReservation(email, purpose) {
   }
 }
 
-let transporter = null
-
-function getTransporter() {
-  if (transporter) return transporter
-  const host = process.env.AUTH_SMTP_HOST
-  const user = process.env.AUTH_SMTP_USER
-  const pass = process.env.AUTH_SMTP_PASS
-  if (!host || !user || !pass) throw new Error('缺少 AUTH_SMTP_HOST / AUTH_SMTP_USER / AUTH_SMTP_PASS')
-  const port = Number.parseInt(process.env.AUTH_SMTP_PORT || '465', 10)
-  transporter = nodemailer.createTransport({
-    host,
-    port,
-    secure: port === 465,
-    requireTLS: port === 587,
-    auth: { user, pass },
-  })
-  return transporter
-}
-
 function shell({ title, intro, actionText, url, note }) {
   const safeUrl = escapeHtml(url)
   return `<!doctype html><html lang="zh-CN"><body style="margin:0;background:#fdf2f8;padding:24px;font-family:Arial,'Microsoft YaHei',sans-serif;color:#374151">
@@ -114,9 +97,10 @@ function shell({ title, intro, actionText, url, note }) {
 async function sendMail({ user, url, purpose, title, intro, actionText, subject, note }) {
   await reserveSend(user.email, purpose)
   try {
-    const from = process.env.AUTH_SMTP_FROM || process.env.AUTH_SMTP_USER
-    await getTransporter().sendMail({
-      from,
+    const { transporter, config } = await getSmtp()
+    if (!transporter) throw new Error('未配置 SMTP：settings 缺少 smtp_host / smtp_user / smtp_pass')
+    await transporter.sendMail({
+      from: config.user,
       to: user.email,
       subject: `【LrcShare】${subject}`,
       html: shell({ title, intro, actionText, url, note }),
@@ -210,6 +194,6 @@ export async function sendInviteActivationEmail({ user, url }) {
     title: '激活贡献者账号',
     intro: `你好，${user.name || '贡献者'}。你是 LrcShare 的历史贡献者，我们已为你预建了账号。点击下方按钮设置登录密码，即可激活账号并接管你的作品归属。`,
     actionText: '激活账号',
-    note: '链接 30 天内有效，仅可使用一次。如果没收到本邮件，请检查垃圾箱；如有疑问请联系站长 service@lrcshare.com。如果这不是你本人的操作，请忽略此邮件，不要转发链接。',
+    note: '链接 30 天内有效，仅可使用一次。如果没收到本邮件，请检查垃圾箱；如有疑问请联系站长 lrcshare@qq.com。如果这不是你本人的操作，请忽略此邮件，不要转发链接。',
   })
 }
