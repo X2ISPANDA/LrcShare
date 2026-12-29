@@ -159,11 +159,12 @@ export async function sendResetPasswordEmail({ user, url }) {
 export async function sendInviteEmailCode({ email, name, code }) {
   await reserveSend(email, 'invite-otp')
   try {
-    const from = process.env.AUTH_SMTP_FROM || process.env.AUTH_SMTP_USER
+    const { transporter, config } = await getSmtp()
+    if (!transporter) throw new Error('未配置 SMTP：settings 缺少 smtp_host / smtp_user / smtp_pass')
     const safeName = escapeHtml(name || '贡献者')
     const safeCode = escapeHtml(code)
-    await getTransporter().sendMail({
-      from,
+    await transporter.sendMail({
+      from: config.user,
       to: email,
       subject: '【LrcShare】贡献者账号激活验证码',
       html: `<!doctype html><html lang="zh-CN"><body style="margin:0;background:#fdf2f8;padding:24px;font-family:Arial,'Microsoft YaHei',sans-serif;color:#374151">
