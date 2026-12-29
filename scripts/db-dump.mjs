@@ -48,6 +48,9 @@ const PHASE_1 = [
   'mail_logs',
   'api_keys',
   'banned_ips',
+  // 开放 API 配额与用量（sql/49）：counters 依赖 api_keys（ON DELETE CASCADE），log 无外键
+  'api_usage_counters',
+  'api_usage_log',
   // 已归档的旧贡献者表：仅在观察期内存在时导出；将来 DROP 后自动跳过。
   'contributors_retired_20261222',
 ]

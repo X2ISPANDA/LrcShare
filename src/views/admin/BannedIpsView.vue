@@ -3,7 +3,7 @@
     <!-- 工具条 -->
     <div class="bg-white rounded-xl border border-gray-100 shadow-sm flex flex-wrap items-center gap-3 px-5 py-3">
       <div class="text-sm text-gray-500">
-        被封禁的 IP 会在 Worker 入口直接拒绝（403），不影响同一 KEY 下其他 IP 的调用
+        被封禁的 IP 会在 API 网关入口直接拒绝（403），不影响同一 KEY 下其他 IP 的调用
       </div>
       <div class="flex-1"></div>
       <el-button :loading="loading" @click="load">刷新</el-button>

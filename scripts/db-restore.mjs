@@ -48,7 +48,9 @@ function isMissingRelationError(error) {
 const PHASE_ORDER = [
   'settings', 'artists', 'albums', 'sponsors',
   'articles', 'friend_categories', 'mail_logs',
-  'api_keys', 'banned_ips', 'contributors_retired_20261222',
+  'api_keys', 'banned_ips',
+  'api_usage_counters', 'api_usage_log',
+  'contributors_retired_20261222',
   'album_contributors', 'songs', 'song_secrets',
   'song_contributors', 'lyric_versions', 'song_lyric_doubts',
   'song_lyric_lines',

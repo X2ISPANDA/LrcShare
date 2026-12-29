@@ -167,6 +167,10 @@ export interface ApiKey {
   key_plain: string | null
   status: 'active' | 'banned'
   note: string | null
+  /** 日调用配额上限（49 号脚本；UTC 自然日）；0 表示不限制 */
+  daily_quota: number
+  /** 每分钟调用配额上限（49 号脚本）；0 表示不限制 */
+  per_minute_quota: number
   created_at: string
   updated_at: string
 }

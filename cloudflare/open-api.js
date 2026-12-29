@@ -2292,3 +2292,7 @@ export default {
     return finish(res)
   },
 }
+
+// 自建运行时（deploy/open-api.mjs）复用本文件的鉴权与工具函数，需显式导出。
+// Worker 部署不受影响：wrangler 只要求 default export，额外命名导出会被忽略。
+export { sha256Hex, verifyAdminJwt, normalizeIpForBan, corsHeaders }

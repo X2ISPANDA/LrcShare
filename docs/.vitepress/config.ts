@@ -2,8 +2,10 @@ import { defineConfig } from 'vitepress'
 
 export default defineConfig({
   lang: 'zh-CN',
-  // 部署在 https://api.lrcshare.com/docs/（Worker 剥前缀反代 Pages 源站）
+  // 部署在 https://api.lrcshare.com/docs/（自建：构建产物放到 /srv/lrcshare/docs，由 Nginx/应用剥前缀服务）
   base: '/docs/',
+  // docs/code-review/ 是历次代码审查报告，不属于对外文档，且其中含未闭合 HTML 标签会让整站构建失败
+  srcExclude: ['code-review/**'],
   title: 'LrcShare API',
   description: 'LrcShare 开放 API 文档 — 歌词、专辑、艺术家元数据',
   head: [

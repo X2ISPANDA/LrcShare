@@ -38,6 +38,14 @@
         <el-table-column label="备注" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">{{ row.note || '—' }}</template>
         </el-table-column>
+        <el-table-column label="配额（日 / 分钟）" width="170" align="center">
+          <template #default="{ row }">
+            <div class="flex items-center justify-center gap-1 text-xs text-gray-600">
+              <span>{{ quotaText(row.daily_quota) }} / {{ quotaText(row.per_minute_quota) }}</span>
+              <el-button link type="primary" size="small" @click="editQuota(row as ApiKey)">改</el-button>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="创建时间" width="170" align="center">
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>
@@ -71,6 +79,10 @@
                 <span class="ml-2">{{ formatTime(row.created_at) }}</span>
               </div>
               <div v-if="row.note" class="text-xs text-gray-400 mt-1 truncate">{{ row.note }}</div>
+              <div class="text-xs text-gray-400 mt-1">
+                配额 {{ quotaText(row.daily_quota) }} / {{ quotaText(row.per_minute_quota) }}
+                <el-button link type="primary" size="small" @click="editQuota(row)">改</el-button>
+              </div>
             </div>
           </div>
           <div class="mt-2 pt-2 border-t border-gray-50 flex gap-1">
@@ -103,6 +115,14 @@
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="form.note" type="textarea" :rows="2" placeholder="谁在用、联系方式等（可选）" />
+        </el-form-item>
+        <el-form-item label="日配额">
+          <el-input-number v-model="form.daily_quota" :min="0" :step="1000" controls-position="right" />
+          <span class="ml-2 text-xs text-gray-400">UTC 自然日调用上限，0 = 不限制</span>
+        </el-form-item>
+        <el-form-item label="分钟配额">
+          <el-input-number v-model="form.per_minute_quota" :min="0" :step="60" controls-position="right" />
+          <span class="ml-2 text-xs text-gray-400">每分钟上限，0 = 不限制</span>
         </el-form-item>
       </el-form>
 
@@ -170,11 +190,13 @@ onMounted(load)
 const showDialog = ref(false)
 const saving = ref(false)
 const generatedKey = ref('')
-const form = reactive({ name: '', note: '' })
+const form = reactive({ name: '', note: '', daily_quota: 20000, per_minute_quota: 300 })
 
 function openNew() {
   form.name = ''
   form.note = ''
+  form.daily_quota = 20000
+  form.per_minute_quota = 300
   generatedKey.value = ''
   showDialog.value = true
 }
@@ -201,6 +223,8 @@ async function save() {
       key_plain: key,
       status: 'active',
       note: form.note.trim() || null,
+      daily_quota: form.daily_quota,
+      per_minute_quota: form.per_minute_quota,
     })
     // 3. 通知 Worker 清 KV 缓存（让新 Key 立即生效）
     await adminApi.refreshApiKeyCache().catch(() => {
@@ -224,6 +248,38 @@ async function copyText(text: string) {
     ElMessage.success('已复制')
   } catch {
     ElMessage.warning('复制失败，请手动选择复制')
+  }
+}
+
+// ============ 配额（日 / 分钟，0 = 不限制）============
+function quotaText(value: number | undefined) {
+  if (value === undefined || value === null) return '—'
+  return value === 0 ? '不限' : String(value)
+}
+
+/**
+ * 改配额：日配额与分钟配额一起改，避免两次请求之间出现"日放开了、分钟还没放开"的中间态。
+ * 配额在服务端（api_usage_counters + consume_api_quota）按 api_keys.id 读取，改完立即生效，
+ * 不需要像封禁那样刷新缓存。
+ */
+async function editQuota(row: ApiKey) {
+  try {
+    const { value } = await ElMessageBox.prompt(
+      `「${row.name}」的调用配额。日配额按 UTC 自然日计。填 0 表示不限制。`,
+      '修改配额',
+      {
+        inputValue: `${row.daily_quota},${row.per_minute_quota}`,
+        inputPattern: /^\d+\s*,\s*\d+$/,
+        inputErrorMessage: '格式为「日配额,分钟配额」，例如 20000,300',
+        inputPlaceholder: '20000,300',
+      },
+    )
+    const [daily, perMinute] = value.split(',').map(s => Number(s.trim()))
+    await adminApi.update('api_keys', row.id, { daily_quota: daily, per_minute_quota: perMinute })
+    ElMessage.success('配额已更新')
+    await load()
+  } catch (e: any) {
+    if (e !== 'cancel') ElMessage.error('修改失败：' + (e?.message || e))
   }
 }
 

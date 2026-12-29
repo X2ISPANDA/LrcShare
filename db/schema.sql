@@ -50,7 +50,30 @@ CREATE TABLE api_keys (
   created_at timestamp with time zone DEFAULT now() NOT NULL,
   updated_at timestamp with time zone DEFAULT now() NOT NULL,
   key_plain text,
+  daily_quota integer DEFAULT 20000 NOT NULL,
+  per_minute_quota integer DEFAULT 300 NOT NULL,
   PRIMARY KEY (id)
+);
+
+CREATE TABLE api_usage_counters (
+  key_id uuid NOT NULL,
+  window_kind text NOT NULL,
+  window_start timestamp with time zone NOT NULL,
+  calls integer DEFAULT 0 NOT NULL,
+  CONSTRAINT api_usage_counters_calls_chk CHECK ((calls >= 0)),
+  CONSTRAINT api_usage_counters_kind_chk CHECK ((window_kind = ANY (ARRAY['minute'::text, 'day'::text]))),
+  PRIMARY KEY (key_id, window_kind, window_start)
+);
+
+CREATE TABLE api_usage_log (
+  day date NOT NULL,
+  key_hash text NOT NULL,
+  ip text DEFAULT ''::text NOT NULL,
+  calls integer DEFAULT 0 NOT NULL,
+  last_seen timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT api_usage_log_calls_chk CHECK ((calls >= 0)),
+  CONSTRAINT api_usage_log_hash_chk CHECK (((key_hash = 'none'::text) OR (char_length(key_hash) = 64))),
+  PRIMARY KEY (day, key_hash, ip)
 );
 
 CREATE TABLE articles (
@@ -344,9 +367,12 @@ CREATE TABLE submissions (
 ALTER TABLE album_contributors ADD CONSTRAINT album_contributors_album_id_fkey FOREIGN KEY (album_id) REFERENCES albums(id) ON DELETE CASCADE;
 ALTER TABLE album_contributors ADD CONSTRAINT album_contributors_artist_id_fkey FOREIGN KEY (artist_id) REFERENCES artists(id) ON DELETE RESTRICT;
 ALTER TABLE album_contributors ADD CONSTRAINT album_contributors_album_artist_key UNIQUE (album_id, artist_id);
+ALTER TABLE api_keys ADD CONSTRAINT api_keys_daily_quota_chk CHECK ((daily_quota >= 0));
 ALTER TABLE api_keys ADD CONSTRAINT api_keys_key_hash_len_chk CHECK ((char_length(key_hash) = 64));
 ALTER TABLE api_keys ADD CONSTRAINT api_keys_key_prefix_len_chk CHECK ((char_length(key_prefix) = 8));
+ALTER TABLE api_keys ADD CONSTRAINT api_keys_per_minute_quota_chk CHECK ((per_minute_quota >= 0));
 ALTER TABLE api_keys ADD CONSTRAINT api_keys_status_check CHECK ((status = ANY (ARRAY['active'::text, 'banned'::text])));
+ALTER TABLE api_usage_counters ADD CONSTRAINT api_usage_counters_key_id_fkey FOREIGN KEY (key_id) REFERENCES api_keys(id) ON DELETE CASCADE;
 ALTER TABLE articles ADD CONSTRAINT articles_status_chk CHECK ((status = ANY (ARRAY['published'::text, 'draft'::text])));
 ALTER TABLE articles ADD CONSTRAINT articles_slug_key UNIQUE (slug);
 ALTER TABLE banned_ips ADD CONSTRAINT banned_ips_ip_len_chk CHECK (((char_length(ip) >= 3) AND (char_length(ip) <= 64)));
@@ -397,6 +423,8 @@ ALTER TABLE songs ADD CONSTRAINT songs_album_id_fkey FOREIGN KEY (album_id) REFE
 ALTER TABLE submissions ADD CONSTRAINT submissions_status_chk CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text, 'withdrawn'::text])));
 
 -- Indexes
+CREATE UNIQUE INDEX api_keys_key_hash_uidx ON public.api_keys USING btree (key_hash);
+CREATE INDEX api_usage_log_day_idx ON public.api_usage_log USING btree (day DESC);
 CREATE INDEX idx_album_contributors_artist ON public.album_contributors USING btree (artist_id);
 CREATE INDEX idx_albums_name ON public.albums USING btree (name);
 CREATE INDEX idx_articles_created ON public.articles USING btree (created_at DESC);
@@ -1964,20 +1992,59 @@ AS $function$
 
         return query
         select * from (
-          select id, title, album_id, duration, lrc_text, status, created_at, track, contributor_id, lyrics_text, video_url, description, is_hidden, genres, disc, cover, aliases, null::text as search_text, null::jsonb as source_ids, null::text as origin, cover_backup
+          select
+            s.id, s.title, s.album_id, s.duration, s.lrc_text, s.status, s.created_at,
+            s.track, s.contributor_id, s.lyrics_text, s.video_url, s.description,
+            s.is_hidden, s.genres, s.disc, s.cover, s.aliases,
+            null::text as search_text, null::jsonb as source_ids, null::text as origin,
+            s.cover_backup
           from public.songs s
+          -- ① 每首歌只物化一次艺术家词表（名 + 各别名，小写），替代原来每 token 重算
+          cross join lateral (
+            select coalesce(array_agg(distinct t.term), '{}'::text[]) as terms
+            from public.artists ar
+            cross join lateral (
+              select lower(coalesce(ar.name, '')) as term
+              union all
+              select lower(coalesce(al, '')) from unnest(coalesce(ar.aliases, '{}')) al
+            ) t
+            where ar.is_show is not false
+              and ar.id = any(public.song_artist_ids(s.id))
+          ) art
+          -- ② 每个 token 的命中与权重一次算完，供「命中数」和「权重和」两级排序复用
+          cross join lateral (
+            select
+              count(*) filter (where pt.title_hit or pt.artist_hit) as hit_cnt,
+              coalesce(sum(pt.w), 0) as w_sum
+            from (
+              select
+                public.song_title_hit(s.title, s.aliases, tok) as title_hit,
+                exists (select 1 from unnest(art.terms) x
+                        where strpos(x, lower(tok)) > 0) as artist_hit,
+                case
+                  when public.song_title_exact(s.title, s.aliases, tok) then 6
+                  when lower(btrim(tok)) = any(art.terms) then 4
+                  when public.song_tok_strong(s.title, tok) then 3
+                  when exists (select 1 from unnest(coalesce(s.aliases, '{}')) a
+                               where public.song_tok_strong(a, tok)) then 2.5
+                  when exists (select 1 from unnest(art.terms) x
+                               where strpos(x, lower(tok)) > 0) then 1.5
+                  when public.song_tok_sub(s.title, tok) then 1.5
+                  when exists (select 1 from unnest(coalesce(s.aliases, '{}')) a
+                               where public.song_tok_sub(a, tok)) then 1
+                  else 0
+                end as w
+              from unnest(tokens) tok
+            ) pt
+          ) sc
           where s.status = 'published'
-            -- ① 召回臂（trgm 索引加速）：search_text 命中任一 token 的候选才进排序层
+            -- ③ 召回臂（trgm 索引加速）：与旧版逐字一致
             and exists (
               select 1 from unnest(tokens) tok
               where lower(s.search_text) like '%' || lower(tok) || '%'
             )
-            -- ② 精确复核臂（= 6f 原入围判定，滤掉拼接边界假阳性）
-            and exists (
-              select 1 from unnest(tokens) tok
-              where song_title_hit(s.title, s.aliases, tok)
-                 or song_artist_hit(s.id, tok)
-            )
+            -- ④ 精确复核臂：等价于旧版 exists(token 满足 song_title_hit 或 song_artist_hit)
+            and sc.hit_cnt > 0
           order by
             -- ① 整串连续命中（title/aliases 含完整查询串，strpos 判定）排绝对第一
             (
@@ -1986,14 +2053,10 @@ AS $function$
                                        where strpos(lower(a), p_lower) > 0)
                           then 1 else 0 end
             ) desc,
-            -- ② 命中 token 数（已去重）：全命中的排前，部分命中的靠后
-            (
-              select count(*) from unnest(tokens) tok
-              where song_title_hit(s.title, s.aliases, tok)
-                 or song_artist_hit(s.id, tok)
-            ) desc,
-            -- ③ 权重总分（struct_hit 内部即 sum(song_token_weight)）
-            struct_hit(s.id, s.title, s.aliases, tokens) desc,
+            -- ② 命中 token 数（已去重）
+            sc.hit_cnt desc,
+            -- ③ 权重总分（等价 struct_hit 的 sum(song_token_weight)）
+            sc.w_sum desc,
             s.title asc
         ) t;
       end
@@ -2476,10 +2539,161 @@ end;
 $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.api_usage_daily(p_start date, p_end date, p_key_hash text DEFAULT NULL::text)
+ RETURNS TABLE(date text, key_hash text, calls bigint)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  select to_char(l.day, 'YYYY-MM-DD') as date, l.key_hash, sum(l.calls)::bigint as calls
+    from public.api_usage_log l
+   where l.day between p_start and p_end
+     and (p_key_hash is null or l.key_hash = p_key_hash)
+   group by l.day, l.key_hash
+   order by l.day asc, calls desc
+   limit 10000;
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.api_usage_detail(p_day date, p_key_hash text DEFAULT NULL::text)
+ RETURNS TABLE(key_hash text, ip text, calls bigint, last_seen timestamp with time zone)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+  select l.key_hash, l.ip, sum(l.calls)::bigint as calls, max(l.last_seen) as last_seen
+    from public.api_usage_log l
+   where l.day = p_day
+     and (p_key_hash is null or l.key_hash = p_key_hash)
+   group by l.key_hash, l.ip
+   order by calls desc
+   limit 1000;
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.cleanup_api_usage(p_keep_days integer DEFAULT 31)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+declare
+  v_minute integer;
+  v_day    integer;
+  v_log    integer;
+begin
+  delete from public.api_usage_counters
+   where window_kind = 'minute' and window_start < now() - interval '3 hours';
+  get diagnostics v_minute = row_count;
+
+  delete from public.api_usage_counters
+   where window_kind = 'day' and window_start < now() - interval '40 days';
+  get diagnostics v_day = row_count;
+
+  delete from public.api_usage_log
+   where day < current_date - greatest(p_keep_days, 1);
+  get diagnostics v_log = row_count;
+
+  return jsonb_build_object('minute_rows', v_minute, 'day_rows', v_day, 'log_rows', v_log);
+end;
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.consume_api_quota(p_key_hash text, p_ip text DEFAULT ''::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+declare
+  v_key_id    uuid;
+  v_day_quota integer;
+  v_min_quota integer;
+  v_min_start timestamptz := date_trunc('minute', now());
+  v_day_start timestamptz := date_trunc('day', now());
+  v_min_used  integer;
+  v_day_used  integer;
+  v_allowed   boolean;
+  v_reason    text := 'ok';
+  v_retry     integer := 0;
+begin
+  select k.id, k.daily_quota, k.per_minute_quota
+    into v_key_id, v_day_quota, v_min_quota
+    from public.api_keys k
+   where k.key_hash = p_key_hash
+     and k.status = 'active';
+
+  if v_key_id is null then
+    return jsonb_build_object(
+      'allowed', false, 'reason', 'unknown_key',
+      'used', 0, 'limit', 0, 'minute_used', 0, 'minute_limit', 0, 'retry_after', 0
+    );
+  end if;
+
+  insert into public.api_usage_counters as c (key_id, window_kind, window_start, calls)
+  values (v_key_id, 'minute', v_min_start, 1)
+  on conflict (key_id, window_kind, window_start) do update set calls = c.calls + 1
+  returning c.calls into v_min_used;
+
+  insert into public.api_usage_counters as c (key_id, window_kind, window_start, calls)
+  values (v_key_id, 'day', v_day_start, 1)
+  on conflict (key_id, window_kind, window_start) do update set calls = c.calls + 1
+  returning c.calls into v_day_used;
+
+  -- 用量入账（与配额判定无关：超限请求同样计入，便于后台看真实压力）
+  insert into public.api_usage_log as l (day, key_hash, ip, calls, last_seen)
+  values (current_date, p_key_hash, coalesce(p_ip, ''), 1, now())
+  on conflict (day, key_hash, ip) do update
+    set calls = l.calls + 1, last_seen = now();
+
+  if v_day_quota > 0 and v_day_used > v_day_quota then
+    v_allowed := false;
+    v_reason  := 'daily_exceeded';
+    v_retry   := greatest(1, ceil(extract(epoch from (v_day_start + interval '1 day' - now())))::integer);
+  elsif v_min_quota > 0 and v_min_used > v_min_quota then
+    v_allowed := false;
+    v_reason  := 'minute_exceeded';
+    v_retry   := greatest(1, ceil(extract(epoch from (v_min_start + interval '1 minute' - now())))::integer);
+  else
+    v_allowed := true;
+  end if;
+
+  return jsonb_build_object(
+    'allowed', v_allowed,
+    'reason', v_reason,
+    'used', v_day_used,
+    'limit', v_day_quota,
+    'minute_used', v_min_used,
+    'minute_limit', v_min_quota,
+    'retry_after', v_retry
+  );
+end;
+$function$
+;
+
+CREATE OR REPLACE FUNCTION public.log_api_usage(p_key_hash text, p_ip text DEFAULT ''::text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'pg_temp'
+AS $function$
+declare
+  v_hash text := case when p_key_hash ~ '^[a-f0-9]{64}$' then p_key_hash else 'none' end;
+begin
+  insert into public.api_usage_log as l (day, key_hash, ip, calls, last_seen)
+  values (current_date, v_hash, coalesce(p_ip, ''), 1, now())
+  on conflict (day, key_hash, ip) do update
+    set calls = l.calls + 1, last_seen = now();
+end;
+$function$
+;
+
 -- Row Level Security
 ALTER TABLE album_contributors ENABLE ROW LEVEL SECURITY;
 ALTER TABLE albums ENABLE ROW LEVEL SECURITY;
 ALTER TABLE api_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE api_usage_counters ENABLE ROW LEVEL SECURITY;
+ALTER TABLE api_usage_log ENABLE ROW LEVEL SECURITY;
 ALTER TABLE articles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE artists ENABLE ROW LEVEL SECURITY;
 ALTER TABLE banned_ips ENABLE ROW LEVEL SECURITY;

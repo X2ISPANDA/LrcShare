@@ -16,11 +16,17 @@ import { createClient } from '@supabase/supabase-js'
  * 数据库不可达时降级为仅静态页面，不阻塞构建。
  */
 async function collectDynamicRoutes(env: Record<string, string>): Promise<string[]> {
-  const url = env.VITE_SUPABASE_URL
+  // 构建期数据源：优先内部地址。预渲染要在 Node 里抓全站数据，而构建机常常
+  // 解析不到正式域名（DNS 未切），此时只能生成空壳页面且不报错。
+  // 运行时地址（env.VITE_SUPABASE_URL）仍会被打进产物，二者互不影响。
+  const url = env.VITE_SSG_FETCH_BASE || env.VITE_SUPABASE_URL
   const key = env.VITE_SUPABASE_ANON_KEY
   if (!url || !key) {
     console.warn('[SSG] 缺少 Supabase 环境变量，仅预渲染静态页面')
     return []
+  }
+  if (env.VITE_SSG_FETCH_BASE) {
+    console.log(`[SSG] 构建期数据源 ${url}（运行时地址 ${env.VITE_SUPABASE_URL}）`)
   }
   const supabase = createClient(url, key)
   const paths: string[] = []

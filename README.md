@@ -75,8 +75,8 @@
 - **一份词级数据四种格式**：LRC / 增强逐字 / 逐字 / TTML，语言筛选与译文公共行补齐由服务端完成
 - **行表 = TTML 语义全量投影**：双值词标签 `<偏移:词长>`、行级属性（ttm:agent / 角色等）原样透传、段落时间窗、head 元数据（songwriters / amll:meta）全量透传、词级 Ruby 注音（支持多音节）、body dur 参考总时长；`ttml_text` 原文保持字符级真相源——下游无需自己写 TTML 解析器
 - **字段对齐音频标签标准**（ID3v2 / Vorbis Comment）：作词 / 作曲 / 编曲 / 曲目号 / 碟号 / 流派 / 专辑艺术家一应俱全，封面统一取专辑封面；歌词响应携带来源署名链路（署名取自账号库公开函数，与主站同源，贡献者资料表归档后不受影响）
-- **省额度设计**：全库目录快照供批量调用方本地预过滤；边缘缓存（列表 10 分钟 / 详情 1 小时）+ 单 IP 速率限制 + robots/WAF 两层反爬
-- **Key 全链路治理**：强制 `X-API-Key` + catalog-first 会话令牌（24h 内复用，无需每次换），后台可签发 / 封禁；每个请求按 KEY 与来源 IP 上报 Analytics Engine，后台「API 用量分析」按 KEY → IP 两级聚合展示调用量，异常 IP 一键封禁、Worker 入口即时拦截（纯 IP 粒度，不影响同 Key 下其他用户）
+- **省额度设计**：全库目录快照供批量调用方本地预过滤；网关缓存（列表 10 分钟 / 详情 1 小时）+ 单 IP 速率限制 + robots/WAF 两层反爬
+- **Key 全链路治理**：强制 `X-API-Key` + catalog-first 会话令牌（24h 内复用，无需每次换），后台可签发 / 封禁；每个请求按 KEY 与来源 IP 入库记账，后台「API 用量分析」按 KEY → IP 两级聚合展示调用量；每个 Key 可单独设每日 / 每分钟配额，超限返回 429 并附 `Retry-After`；被拒请求（未带 Key / 未登记 Key / 超配额）单独入账便于识别扫描；异常 IP 一键封禁、网关处理链入口即时拦截（纯 IP 粒度，不影响同 Key 下其他用户）
 - **文档与生态**：[api.lrcshare.com/docs](https://api.lrcshare.com/docs/)（VitePress，含快速开始、字段表、FAQ 与 Lyrico 客户端集成保姆教程）；官方 Lyrico 插件已提交 [Lyrico-Plugins](https://github.com/Replica0110/Lyrico-Plugins) 仓库
 
 ### 云函数与账号服务（mail.lrcshare.com）
@@ -98,7 +98,7 @@
 | 数据 | Supabase JS 2.112（Postgres + Auth + RLS + RPC） |
 | 账号认证 | Better Auth（邮箱密码 + 两步验证 + 邀请激活，服务端会话 cookie 跨子域） |
 | 音乐播放 | @meting/core 1.6（网易云解析）· YouTube / SoundCloud 嵌入 SDK |
-| 开放 API / 同步 | Cloudflare Workers · Wrangler 4 |
+| 开放 API / 同步 | 自建 Node 22 运行时（复用同一份 open-api 实现）· Nginx 反代 · mTLS |
 | 文档 | VitePress 1.6 |
 | 服务端函数 | Netlify Functions · Nodemailer 7 |
 | 安全 | isomorphic-dompurify 3（SSR/CSR 同构 XSS 消毒）· Cloudflare Turnstile（注册人机验证） |
@@ -146,8 +146,8 @@ GitHub Pages（lrcshare.com）◄── GitHub Actions：push 到 main 即构建
    ├─► Supabase（Postgres / Auth / RLS / RPC）——主数据源
    │     └─ identity schema——Better Auth 账号库（与 public 业务隔离）
    │
-   ├─► Cloudflare Worker · open-api（api.lrcshare.com）——开放 API，边缘缓存 + 限流
-   ├─► Cloudflare Pages · VitePress 文档站（/docs 由 open-api Worker 反代）
+   ├─► 自建 Node 运行时 · open-api（api.lrcshare.com）——开放 API，进程内缓存 + 配额与用量入库
+   ├─► VitePress 文档站（静态产物由 open-api 网关的 /docs 直接读取）
    │
    ├─► Netlify Functions 函数站（mail.lrcshare.com / VITE_MAIL_BASE）：
    │     ├─ /api/auth/*          Better Auth 账号主入口（注册/登录/会话/重置）

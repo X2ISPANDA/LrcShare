@@ -5,6 +5,7 @@ dist
 *.local
 .DS_Store
 .env
+.env.bak.*
 .netlify
 .vite-ssg-temp/
 docs/.vitepress/dist
@@ -17,3 +18,15 @@ docs/主流程草稿.md
 cloud-fn/**/*.zip
 # 数据库灾备本地副本（OSS 上已有，不需入库）
 /backup/
+# 本地规则、迁移档案与标准文档（不推送，仅本地保留）
+/.trae/
+# git worktree 副本（每个分支的独立工作区，不入库）
+/.worktrees/
+# 工具产物
+/cloudflare/.wrangler/
+/.trae-html-share-packages/
+/.tmp-v4-restore.log
+/docs/code-review/
+# 第三方插件与页面文案草稿（本地保留，不入库）
+/mtw-plugin/
+/about-page-rewrite.md

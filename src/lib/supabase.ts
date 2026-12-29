@@ -9,6 +9,17 @@ if (!supabaseUrl || !supabaseAnonKey) {
 }
 
 /**
+ * SSG 构建期的数据源地址。
+ *
+ * 背景：预渲染时要在 Node 里抓全站数据，而构建机可能**解析不到正式域名**
+ * （DNS 还没切到本机），直接用 VITE_SUPABASE_URL 会抓不到数据，只能生成空壳页面。
+ * 因此构建期允许用内部地址（如 http://127.0.0.1）抓数据，产物里的运行时地址
+ * 仍然是 VITE_SUPABASE_URL（正式域名）。未设置该变量时行为与以前完全一致。
+ */
+const ssgFetchBase = import.meta.env.VITE_SSG_FETCH_BASE as string | undefined
+const clientUrl = import.meta.env.SSR && ssgFetchBase ? ssgFetchBase : supabaseUrl
+
+/**
  * 灾备图片列映射：主列 → OSS 备份列（与 sql/19 一致）。
  * 仅当响应对象中备份列有非空值时才替换主列，备份缺失自动回退原外链。
  */
@@ -71,7 +82,7 @@ async function imageAwareFetch(input: RequestInfo | URL, init?: RequestInit): Pr
  * 既触发 "Multiple GoTrueClient instances" 告警，又会让两个实例同时刷新同一 session，
  * 存在刷新令牌轮换竞争导致后台随机掉登录态的风险。
  */
-export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+export const supabase = createClient(clientUrl, supabaseAnonKey, {
   global: { fetch: imageAwareFetch },
   auth: {
     persistSession: false,
@@ -85,6 +96,6 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
  * 管理后台专用客户端：不经过图片源灾备切换的响应转换，后台始终看到/编辑原始外链地址。
  * 与 supabase 共享同一项目凭据与浏览器本地会话存储（supabase-js 按项目 ref 存 session）。
  */
-export const supabaseAdmin = createClient(supabaseUrl, supabaseAnonKey, {
+export const supabaseAdmin = createClient(clientUrl, supabaseAnonKey, {
   auth: { persistSession: true },
 })
