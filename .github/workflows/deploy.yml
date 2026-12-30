@@ -61,4 +61,4 @@ jobs:
         run: |
           ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" \
-            "sudo -n bash /opt/lrcshare/ops/deploy.sh ${{ github.sha }}"
+            "set -e; sudo -n cp -f /opt/lrcshare/app/src/deploy/server/ops/deploy.sh /opt/lrcshare/ops/deploy.sh; sudo -n cp -f /opt/lrcshare/app/src/deploy/server/ops/health-check.sh /opt/lrcshare/ops/health-check.sh; sudo -n sed -i 's/\r\$//' /opt/lrcshare/ops/deploy.sh /opt/lrcshare/ops/health-check.sh; sudo -n chmod 755 /opt/lrcshare/ops/deploy.sh; bash /opt/lrcshare/ops/deploy.sh ${{ github.sha }}"
