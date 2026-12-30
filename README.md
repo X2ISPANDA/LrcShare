@@ -4,7 +4,10 @@
 
 - 主站：[lrcshare.com](https://lrcshare.com)（自建 VPS · Nginx + SSR，1690+ 页 SSG 预渲染兜底）
 - 开放 API：[api.lrcshare.com](https://api.lrcshare.com) ｜文档：[api.lrcshare.com/docs](https://api.lrcshare.com/docs/)
-- 仓库：[X2ISPANDA/lrcshare-v3](https://github.com/X2ISPANDA/lrcshare-v3)
+- 仓库：[X2ISPANDA/LrcShare](https://github.com/X2ISPANDA/LrcShare)
+- 基础设施：[初七云](https://chuqiyun.com/)
+
+<a href="https://chuqiyun.com/"><img src="https://chuqiyun.com/static/images/poweredby.svg" alt="Powered by 初七云" height="28"></a>
 
 ## 功能
 
@@ -74,7 +77,7 @@
 
 ### 系统状态监控
 
-- **首页整块面板**（「优秀贡献者」下方，关于页不再重复展示）：四项服务可用性与延迟（页面渲染 / 接口服务 / 数据接口 / 数据库）、磁盘与内存占用（细环 + 阈值配色）、1 分钟负载、连续运行时长，以及最近备份、证书剩余天数、容器状态（生产环境才有值）
+- **首页整块面板**（「优秀贡献者」下方）：四项服务可用性与延迟（页面渲染 / 接口服务 / 数据接口 / 数据库）、磁盘与内存占用（细环 + 阈值配色）、1 分钟负载、连续运行时长，以及最近备份、证书剩余天数、容器状态（生产环境才有值）
 - **实时 + 快照双源**：优先 `/api/status` 实时探测（30 秒缓存）；函数不可用时退回巡检脚本产出的 `/status.json` 快照，并在面板上标注「巡检快照 · N 分钟前」，不会显示空白
 - **可复用组件**：`src/components/monitor/` 下 `StatusPanel` / `MetricTile` / `ServicePill` + 公共类型，数据由 props 注入，后台仪表盘与移动端可直接复用
 - **不暴露敏感信息**：只公开占用率、可用性与延迟，不含 IP、路径、账号；版本号来自部署时写入的 `/opt/lrcshare/DEPLOYED_COMMIT`（未写入时显示「未标记」）
@@ -181,11 +184,10 @@ npm run docs:dev       # API 文档站（可选）
 
 各部分部署要点：
 
-- **前台主站**：构建流程见 [.github/workflows/deploy.yml](.github/workflows/deploy.yml)，需在 Actions Secrets 配置 `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` / `VITE_MAIL_BASE` / `VITE_IMAGE_BACKUP_URL` / `VITE_TURNSTILE_SITE_KEY` / `VITE_AUTH_BASE`；数据库新增内容最迟 6 小时随定时重建上线
-- **开放 API**：源码 [cloudflare/open-api.js](cloudflare/open-api.js)，在 `cloudflare/` 目录执行 `wrangler deploy`（共享模块经 esbuild 打包），密钥用 `wrangler secret put` 配置
-- **API 文档站**：Cloudflare Pages，构建命令 `npm run docs:build`，输出 `docs/.vitepress/dist`
-- **Netlify 函数站**：生产站点仅部署函数（[netlify.toml](netlify.toml)），绑定 `mail.lrcshare.com`（灰云 CNAME）；需配置 `SUPABASE_URL` / `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY`，以及账号函数 `AUTH_DATABASE_URL`（PG Pooler）/ `AUTH_DB_SCHEMA=identity` / `AUTH_SECRET` / `AUTH_BASE_URL` / `AUTH_APP_ORIGIN` / `AUTH_TRUSTED_ORIGINS`；SMTP 发信配置统一存于数据库 `settings` 表（后台「系统设置」维护），五类邮件共用同一来源，不再依赖 `AUTH_SMTP_*` 环境变量
-- **v4 账号测试环境**：独立 Netlify Site 以 `feature/user-auth-submissions` 为生产分支，构建完整 `dist` 并绑定 `v4.lrcshare.com`；使用独立 Supabase v4 测试库与 Neon 认证库，不能配置成主库或每小时 truncate 的热备库。认证相关变量见 [.env.v4.example](.env.v4.example)，Neon 表结构为 `sql/29-better-auth-neon.sql`。账号体系已随 Phase 4 合 main 上线生产（生产认证走 Supabase identity，非 Neon）；v4 仍作隔离测试环境
+- **主站（VPS + Nginx）**：push 到 main 后由 [.github/workflows/deploy.yml](.github/workflows/deploy.yml) 或服务器上的 `lrcshare-auto-pull.timer`（每 2 分钟比对 main 与 `DEPLOYED_COMMIT`）触发 `deploy.sh`：`npm ci` → SSG → `build:client` → `build:server` → 发布 `/srv/lrcshare/prod` → 重启 `lrcshare-api` / `lrcshare-web`。**构建必须在服务器上完成**，SSG 要抓内网 PostgREST
+- **云函数与开放 API**：同一台 VPS 上的 `lrcshare-api`（`deploy/server.mjs` 适配 `netlify/functions`，监听 `127.0.0.1:3000`），Nginx 反代主站 `/api/*` 与 `api.lrcshare.com`；开放 API 源码 `deploy/open-api.mjs`，进程内缓存 + 配额与用量入库
+- **API 文档站**：`npm run docs:build` 产出 `docs/.vitepress/dist`，由开放 API 网关的 `/docs/` 直接读本地静态
+- **数据库**：自建 Postgres（库名 `lrcshare_prod`）+ PostgREST + GoTrue，Docker 管理；账号库在 `identity` schema，凭据存于服务器 `/etc/lrcshare/*.env`
 - **图片灾备转存（阿里云 FC）**：源码 [cloud-fn/image-backup/](cloud-fn/image-backup/)，Node.js 18+ HTTP 触发器，需配置 `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `OSS_REGION` / `OSS_BUCKET` / `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`；FC 每月 100 万次调用免费
 - **数据库变更**：迁移脚本存于 `sql/`，一律单事务、幂等（`IF NOT EXISTS` / `CREATE OR REPLACE` / 先 DROP 再建）；RPC 显式声明列清单、显式 REVOKE anon 执行权
 
