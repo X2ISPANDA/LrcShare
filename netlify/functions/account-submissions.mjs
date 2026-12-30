@@ -199,6 +199,43 @@ function lyricVersionItem(row, version, { title, artist, pendingUpdate = false }
 }
 
 /**
+ * 分批执行 `in.(...)` 查询。
+ *
+ * 背景：Nginx 与 PostgREST 对单次请求 URI 长度都有上限，歌量大的账号（如站长 404 首）
+ * 把所有 id 拼进一个 in.(...) 会直接超过缓冲上限，Nginx 报
+ * "upstream sent too big header while reading response header from upstream"，
+ * 请求整体失败 → 调用方降级为「无版本条目」→ 用户侧显示「暂不支持自助修改或删除」
+ * 并伴随「部分数据加载失败」。
+ *
+ * 因此按 REST_IN_BATCH 切块依次查询并合并；任一失败照常抛出，由调用方决定降级策略。
+ * sortFn 可选：跨批合并后若业务依赖顺序（如 is_primary 优先）需显式重排。
+ */
+const REST_IN_BATCH = 80
+
+async function supabaseRestIn(table, ids, buildQuery, sortFn) {
+  const list = [...new Set((ids || []).filter(Boolean))]
+  if (!list.length) return { data: [] }
+  const rows = []
+  for (let i = 0; i < list.length; i += REST_IN_BATCH) {
+    const slice = list.slice(i, i + REST_IN_BATCH)
+    const result = await supabaseRest(table, { query: buildQuery(`in.(${slice.join(',')})`) })
+    if (Array.isArray(result?.data)) rows.push(...result.data)
+  }
+  if (typeof sortFn === 'function') rows.sort(sortFn)
+  return { data: rows }
+}
+
+/**
+ * 跨批合并后的稳定顺序：主版本优先，其次按更新时间升序。
+ * 原查询用 `is_primary.desc,created_at.asc`，但 created_at 不在列清单内，这里用 updated_at 近似。
+ */
+const primaryFirst = (a, b) => {
+  const byPrimary = Number(!!b.is_primary) - Number(!!a.is_primary)
+  if (byPrimary) return byPrimary
+  return String(a.updated_at || '').localeCompare(String(b.updated_at || ''))
+}
+
+/**
  * 历史已发布歌曲（没有任何投稿记录兜底的 song_legacy 条目）。
  * 这些歌早期由后台直接发布、没有投稿行，但同样要支持自助修改：
  * 这里补查它们的已发布歌词版本，按版本展开（与正常投稿条目同形状），
@@ -228,9 +265,9 @@ async function buildLegacySongItems({ uid, coveredSongIds, titleFilter, pendingU
   const artistNameMap = new Map()
   if (artistIds.length) {
     try {
-      const artistsResult = await supabaseRest('artists', {
-        query: { select: 'id,name', id: `in.(${artistIds.join(',')})` },
-      })
+      const artistsResult = await supabaseRestIn('artists', artistIds, inExpr => ({
+        select: 'id,name', id: inExpr,
+      }))
       for (const a of (Array.isArray(artistsResult.data) ? artistsResult.data : [])) artistNameMap.set(a.id, a.name)
     } catch (e) {
       console.error('[account-submissions] 歌手名补全失败（列表仍返回，歌手名为空）:', e)
@@ -244,16 +281,14 @@ async function buildLegacySongItems({ uid, coveredSongIds, titleFilter, pendingU
   const songIds = legacyRows.map(row => row.id)
   if (songIds.length) {
     try {
-      const result = await supabaseRest('lyric_versions', {
-        query: {
-          select: 'id,song_id,format,langs,status,is_primary,updated_at',
-          song_id: `in.(${songIds.join(',')})`,
-          status: 'eq.published',
-          // 只列本账号可管理的版本（自己创建或系统默认）：他人补充到这首歌的版本不给修改/删除入口
-          or: `(contributor_id.is.null,contributor_id.eq.${uid})`,
-          order: 'is_primary.desc,created_at.asc',
-        },
-      })
+      const result = await supabaseRestIn('lyric_versions', songIds, inExpr => ({
+        select: 'id,song_id,format,langs,status,is_primary,updated_at',
+        song_id: inExpr,
+        status: 'eq.published',
+        // 只列本账号可管理的版本（自己创建或系统默认）：他人补充到这首歌的版本不给修改/删除入口
+        or: `(contributor_id.is.null,contributor_id.eq.${uid})`,
+        order: 'is_primary.desc,created_at.asc',
+      }), primaryFirst)
       for (const v of (Array.isArray(result.data) ? result.data : [])) {
         const list = versionsBySongId.get(v.song_id) || []
         list.push(v)
@@ -358,21 +393,19 @@ async function buildLyricList({ uid, trashView, status, submissionTitleFilter, t
   const versionsBySongId = new Map()
   try {
     if (directVersionIds.length) {
-      const result = await supabaseRest('lyric_versions', {
-        query: { select: LYRIC_VERSION_COLUMNS, id: `in.(${directVersionIds.join(',')})` },
-      })
+      const result = await supabaseRestIn('lyric_versions', directVersionIds, inExpr => ({
+        select: LYRIC_VERSION_COLUMNS, id: inExpr,
+      }))
       for (const v of (Array.isArray(result.data) ? result.data : [])) versionById.set(v.id, v)
     }
     if (ownerSongIds.length) {
       // 本投稿创建的歌：只算本人创建（或系统默认创建、contributor 为空）的版本，绝不把他人补充版本算进来
-      const result = await supabaseRest('lyric_versions', {
-        query: {
-          select: LYRIC_VERSION_COLUMNS,
-          song_id: `in.(${ownerSongIds.join(',')})`,
-          or: `(contributor_id.is.null,contributor_id.eq.${uid})`,
-          order: 'is_primary.desc,created_at.asc',
-        },
-      })
+      const result = await supabaseRestIn('lyric_versions', ownerSongIds, inExpr => ({
+        select: LYRIC_VERSION_COLUMNS,
+        song_id: inExpr,
+        or: `(contributor_id.is.null,contributor_id.eq.${uid})`,
+        order: 'is_primary.desc,created_at.asc',
+      }), primaryFirst)
       for (const v of (Array.isArray(result.data) ? result.data : [])) {
         const list = versionsBySongId.get(v.song_id) || []
         list.push(v)
@@ -391,9 +424,9 @@ async function buildLyricList({ uid, trashView, status, submissionTitleFilter, t
   const songTitleById = new Map()
   if (versionSongIds.length) {
     try {
-      const result = await supabaseRest('songs', {
-        query: { select: 'id,title', id: `in.(${versionSongIds.join(',')})` },
-      })
+      const result = await supabaseRestIn('songs', versionSongIds, inExpr => ({
+        select: 'id,title', id: inExpr,
+      }))
       for (const song of (Array.isArray(result.data) ? result.data : [])) songTitleById.set(song.id, song.title)
     } catch (e) {
       partial = true
@@ -694,9 +727,9 @@ async function buildDraftSongData(songId, versionId) {
   const artistIds = [...new Set([...contributors.map(c => c.artist_id), ...albumArtistIds])].filter(Boolean)
   const artistName = new Map()
   if (artistIds.length) {
-    const artistResult = await supabaseRest('artists', {
-      query: { select: 'id,name', id: `in.(${artistIds.join(',')})` },
-    })
+    const artistResult = await supabaseRestIn('artists', artistIds, inExpr => ({
+      select: 'id,name', id: inExpr,
+    }))
     for (const a of (Array.isArray(artistResult.data) ? artistResult.data : [])) artistName.set(a.id, a.name)
   }
   const tagsOf = role => contributors
@@ -817,9 +850,9 @@ function submissionCoversVersion(row, version, accountId) {
 async function submissionStillHasVersions(row) {
   const ids = publishedVersionIdsOf(row)
   if (!ids.length) return true
-  const result = await supabaseRest('lyric_versions', {
-    query: { select: 'id', id: `in.(${ids.join(',')})`, limit: 1 },
-  })
+  const result = await supabaseRestIn('lyric_versions', ids, inExpr => ({
+    select: 'id', id: inExpr, limit: 1,
+  }))
   return (Array.isArray(result.data) ? result.data : []).length > 0
 }
 
