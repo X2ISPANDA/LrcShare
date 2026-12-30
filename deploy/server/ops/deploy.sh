@@ -25,6 +25,18 @@ fi
 cd "$SRC"
 echo "[$(date -u +%H:%M:%S)] deploy start commit=$COMMIT"
 
+echo '--- 0/9 同步运维脚本 ---'
+# 仓库 deploy/server/ops/ 是唯一基线：Actions 与 auto-pull 两条路径都必须在构建前同步，
+# 否则服务器上的 alert.sh / health-check.sh 会长期停在旧版（曾导致告警邮件把 --text 当单元名）
+for f in deploy.sh alert.sh health-check.sh make-build-env.sh auto-pull.sh; do
+  if [ -f "$SRC/deploy/server/ops/$f" ] && ! cmp -s "$SRC/deploy/server/ops/$f" "/opt/lrcshare/ops/$f"; then
+    sudo -n cp "$SRC/deploy/server/ops/$f" "/opt/lrcshare/ops/$f"
+    sudo -n sed -i 's/\r$//' "/opt/lrcshare/ops/$f"
+    sudo -n chmod 755 "/opt/lrcshare/ops/$f"
+    echo "    同步 $f"
+  fi
+done
+
 echo '--- 1/8 依赖 ---'
 npm ci --no-audit --no-fund 2>&1 | tail -3
 
