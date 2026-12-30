@@ -5,9 +5,7 @@
 - 主站：[lrcshare.com](https://lrcshare.com)（自建 VPS · Nginx + SSR，1690+ 页 SSG 预渲染兜底）
 - 开放 API：[api.lrcshare.com](https://api.lrcshare.com) ｜文档：[api.lrcshare.com/docs](https://api.lrcshare.com/docs/)
 - 仓库：[X2ISPANDA/LrcShare](https://github.com/X2ISPANDA/LrcShare)
-- 基础设施：[初七云](https://chuqiyun.com/)
-
-<a href="https://chuqiyun.com/"><img src="https://chuqiyun.com/static/images/poweredby.svg" alt="Powered by 初七云" height="28"></a>
+- 基础设施：[初七云](https://chuqiyun.com/) <img src="https://img.shields.io/badge/Cloud-初七云-4a6cf7?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTYuNiAxOS41YTQuOCA0LjggMCAwIDEtLjUzLTkuNTcgNi42IDYuNiAwIDAgMSAxMi41IDEuOSAzLjkgMy45IDAgMCAxLS44NyA3LjY3SDYuNloiLz48L3N2Zz4%3D&logoColor=white" alt="Cloud 初七云" height="20" align="absmiddle">
 
 ## 功能
 

@@ -33,9 +33,9 @@
         <a href="https://www.postgresql.org/" target="_blank" rel="noopener" title="PostgreSQL 15"><img src="https://img.shields.io/badge/Data-PostgreSQL_15-4169e1?logo=postgresql&logoColor=white" alt="PostgreSQL 15" loading="lazy" /></a>
         <a href="https://vitepress.dev/" target="_blank" rel="noopener" title="VitePress 1.6"><img src="https://img.shields.io/badge/Docs-VitePress_1.6-green?logo=vitepress&logoColor=white" alt="VitePress 1.6" loading="lazy" /></a>
         <a href="https://github.com/X2ISPANDA/LrcShare" target="_blank" rel="noopener" title="GitHub"><img src="https://img.shields.io/badge/Source-GitHub-181717?logo=github&logoColor=white" alt="GitHub" loading="lazy" /></a>
-        <a href="https://chuqiyun.com/" target="_blank" rel="noopener" title="初七云 · 云服务商">
-          <img src="https://chuqiyun.com/static/images/poweredby.svg" alt="Powered by 初七云" class="h-6 w-auto" loading="lazy" />
-        </a>
+        <!-- 初七云：与其他徽标同构（用途-名字-配色 + 云图标）。
+             官方 poweredby.svg 是内嵌 base64 PNG 横幅，无法取图标且与 shields 风格割裂，故不用 -->
+        <a href="https://chuqiyun.com/" target="_blank" rel="noopener" title="初七云 · 云服务商"><img src="https://img.shields.io/badge/Cloud-初七云-4a6cf7?logo=data:image/svg%2Bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTYuNiAxOS41YTQuOCA0LjggMCAwIDEtLjUzLTkuNTcgNi42IDYuNiAwIDAgMSAxMi41IDEuOSAzLjkgMy45IDAgMCAxLS44NyA3LjY3SDYuNloiLz48L3N2Zz4%3D&logoColor=white" alt="Cloud 初七云" loading="lazy" /></a>
       </div>
     </div>
     <!-- 不蒜子回填目标（隐藏，全站唯一一处；数值经 useBusuanzi 轮询进响应式状态） -->
