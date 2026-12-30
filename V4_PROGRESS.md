@@ -1185,10 +1185,20 @@ E2E 清单结果：
 - 历史备份文件仍为旧名前缀（hourly 43 份 / daily 3 份），恢复时 `pg_restore -d lrcshare_prod` 即可，dump 内不绑定库名。
 - 发现既有缺口（非本次引入）：线上 `/api/status` 与 `/status.json` 均 404，首页监控面板在当前部署下只能显示「不可用」；`status.mjs` 与产出快照的巡检脚本都未部署到服务器。
 
+### 2026-12-31 · 前端 `in(...)` 大数组改分批查询（修复 200+ id 导致 502）
 
-
-
-
+- 范围：supabase-js 的 `.in('id', ids)` 会把数组拼成 `?id=in.(a,b,c,...)`，id 数达 200+ 时 URL 超过 Nginx 大 header 缓冲上限，请求直接 502（首页四维搜索建议、全局搜索、投稿页艺术家/专辑联想、列表页关联数据补全均受影响）。改为按批串行查询并合并结果。
+- 改动文件：
+  - 新增 [`src/lib/supabaseBatch.ts`](./src/lib/supabaseBatch.ts)：`IN_BATCH_SIZE=80`、`uniqueIds`、`queryInBatches`（去重去空、空数组不发请求、任一批出错原样返回 error 不吞错）。
+  - [`src/lib/api.ts`](./src/lib/api.ts)：`getArtistNameMap`、`getArtistFullMap`、`getArtistsByIds`、`getRelatedSongs`（2 处）、`getArtistAlbums`、`getAlbums` 歌曲数统计共 7 处 `.in()` 改分批。
+  - [`src/lib/adminApi.ts`](./src/lib/adminApi.ts)：`getAll` 单列 `opts.in` 超阈值时分批；`removeBatch` 分批删除；`getPage` 明确不分批（分页与 `count:'exact'` 依赖单请求）。
+- SQL / 环境变量：无。
+- 验证：`npm run type-check` 通过（无新增 `any`、未删既有判空/异常）。
+- 遗留 / 下一步：
+  - `removeBatch` 由「单请求原子删除」变为「按批删除」，若后续批次失败会出现部分删除，需页面提示重试（未改调用方逻辑）。
+  - `getArtistAlbums` 单艺术家专辑数 >80 时，跨批结果不再保持库端全局 `order('name')`（仅批内有序）。
+  - `getAll` 多列 `in` 同时超阈值时仍走单请求（会拼笛卡尔积，故不拆）。
+  - 未做真实 200+ id 的线上/本地 E2E（需构造大批量数据），仅做类型检查与静态核对。
 
 
 

@@ -1,0 +1,15 @@
+[Unit]
+Description=LrcShare 自拉兜底部署（比对 GitHub main 与 DEPLOYED_COMMIT）
+Documentation=https://github.com/X2ISPANDA/LrcShare
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=lrcshare
+Group=lrcshare
+WorkingDirectory=/opt/lrcshare/app/src
+ExecStart=/opt/lrcshare/ops/auto-pull.sh
+# 完整构建约 4 分钟，留足余量；超时则杀掉，下轮 timer 会重新尝试
+TimeoutStartSec=1200
+Nice=10

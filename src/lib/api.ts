@@ -1,4 +1,5 @@
 import { supabase } from './supabase'
+import { queryInBatches } from './supabaseBatch'
 import { submitThroughUserApi, userFetch } from './userApi'
 import type {
   Album,
@@ -54,7 +55,10 @@ async function getArtistNameMap(ids: Iterable<string>): Promise<Map<string, stri
   const unique = [...new Set(ids)]
   const map = new Map<string, string>()
   if (unique.length === 0) return map
-  const { data } = await supabase.from('artists').select('id, name').in('id', unique)
+  // 歌手 id 可能上百个，按批查（超长 in(...) URL 会被 Nginx 502）
+  const { data } = await queryInBatches(unique, chunk =>
+    supabase.from('artists').select('id, name').in('id', chunk),
+  )
   ;(data || []).forEach(a => map.set(a.id, a.name))
   return map
 }
@@ -64,10 +68,12 @@ async function getArtistFullMap(ids: Iterable<string>): Promise<Map<string, Arti
   const unique = [...new Set(ids)]
   const map = new Map<string, Artist>()
   if (unique.length === 0) return map
-  const { data } = await supabase
-    .from('artists')
-    .select('id, name, is_show, sort, avatar, avatar_backup, types, disambiguation, aliases, bio, urls')
-    .in('id', unique)
+  const { data } = await queryInBatches(unique, chunk =>
+    supabase
+      .from('artists')
+      .select('id, name, is_show, sort, avatar, avatar_backup, types, disambiguation, aliases, bio, urls')
+      .in('id', chunk),
+  )
   ;(data || []).forEach(a => map.set(a.id, a as Artist))
   return map
 }
@@ -191,7 +197,9 @@ export const api = {
 
   async getArtistsByIds(ids: string[]): Promise<Artist[]> {
     if (!ids || ids.length === 0) return []
-    const { data, error } = await supabase.from('artists').select(ARTIST_LIST_FIELDS).in('id', ids)
+    const { data, error } = await queryInBatches(ids, chunk =>
+      supabase.from('artists').select(ARTIST_LIST_FIELDS).in('id', chunk),
+    )
     if (error) throw error
     return (data || []) as Artist[]
   },
@@ -199,21 +207,25 @@ export const api = {
   /** 同歌手的其他歌曲（经 song_contributors 反查，role=singer） */
   async getRelatedSongs(artistIds: string[], excludeSongId: string): Promise<Song[]> {
     if (!artistIds || artistIds.length === 0) return []
-    const { data: refRows, error: refErr } = await supabase
-      .from('song_contributors')
-      .select('song_id')
-      .in('artist_id', artistIds)
-      .eq('role', 'singer')
+    const { data: refRows, error: refErr } = await queryInBatches(artistIds, chunk =>
+      supabase
+        .from('song_contributors')
+        .select('song_id')
+        .in('artist_id', chunk)
+        .eq('role', 'singer'),
+    )
     if (refErr) throw refErr
     const songIds = [...new Set((refRows || []).map((r: { song_id: string }) => r.song_id))].filter(
       id => id !== excludeSongId,
     )
     if (!songIds.length) return []
-    const { data, error } = await supabase
-      .from('songs')
-      .select(`id, title, album_id, duration, is_hidden, created_at, ${SONG_CONTRIB_EMBED}, albums(name)`)
-      .eq('status', 'published')
-      .in('id', songIds)
+    const { data, error } = await queryInBatches(songIds, chunk =>
+      supabase
+        .from('songs')
+        .select(`id, title, album_id, duration, is_hidden, created_at, ${SONG_CONTRIB_EMBED}, albums(name)`)
+        .eq('status', 'published')
+        .in('id', chunk),
+    )
     if (error) throw error
     return ((data || []) as any[]).map(s => ({ ...s, artist_ids: creditIdsOf(s).artist_ids }))
   },
@@ -246,11 +258,14 @@ export const api = {
     if (refErr) throw refErr
     const albumIds = [...new Set((refRows || []).map((r: { album_id: string }) => r.album_id))]
     if (!albumIds.length) return []
-    const { data, error } = await supabase
-      .from('albums')
-      .select(`*, ${ALBUM_CONTRIB_EMBED}`)
-      .in('id', albumIds)
-      .order('name')
+    // 分批查询（单批内仍按库端 order('name') 排序，不改变排序口径）
+    const { data, error } = await queryInBatches(albumIds, chunk =>
+      supabase
+        .from('albums')
+        .select(`*, ${ALBUM_CONTRIB_EMBED}`)
+        .in('id', chunk)
+        .order('name'),
+    )
     if (error) throw error
     const albums = ((data || []) as any[]).map(a => ({
       ...a,
@@ -283,11 +298,13 @@ export const api = {
     // 批量查询所有专辑的歌曲数（1 次请求替代 N 次）
     const countMap = new Map<string, number>()
     if (includeCount && albums.length > 0) {
-      const { data: countData } = await supabase
-        .from('songs')
-        .select('album_id')
-        .in('album_id', albums.map(a => a.id))
-        .eq('status', 'published')
+      const { data: countData } = await queryInBatches(albums.map(a => a.id), chunk =>
+        supabase
+          .from('songs')
+          .select('album_id')
+          .in('album_id', chunk)
+          .eq('status', 'published'),
+      )
       ;(countData || []).forEach(s => {
         if (s.album_id) countMap.set(s.album_id, (countMap.get(s.album_id) || 0) + 1)
       })

@@ -1,0 +1,13 @@
+[Unit]
+Description=LrcShare 自拉兜底：每 2 分钟检查一次 GitHub main
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=2min
+AccuracySec=15s
+# 错过窗口也补跑一次，避免服务器休眠/重启后长时间不同步
+Persistent=true
+Unit=lrcshare-auto-pull.service
+
+[Install]
+WantedBy=timers.target

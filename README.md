@@ -1,8 +1,8 @@
-# LrcShare V3
+# LrcShare
 
-「全球最小滚动歌词分享网站」——收录歌词、专辑、艺术家信息，支持多语言逐字歌词、普通用户账号与登录投稿、听众歌曲分享、账号评论、全站图片灾备、开放 API 与全站静态预渲染。
+「全球最小滚动歌词分享网站」——收录歌词、专辑、艺术家信息，支持多语言逐字歌词、普通用户账号与登录投稿、听众歌曲分享、账号评论、全站图片灾备、开放 API，主站服务端渲染（SSR）并对全站页面做静态预渲染。
 
-- 主站：[lrcshare.com](https://lrcshare.com)（GitHub Pages，1680+ 页 SSG 预渲染）
+- 主站：[lrcshare.com](https://lrcshare.com)（自建 VPS · Nginx + SSR，1690+ 页 SSG 预渲染兜底）
 - 开放 API：[api.lrcshare.com](https://api.lrcshare.com) ｜文档：[api.lrcshare.com/docs](https://api.lrcshare.com/docs/)
 - 仓库：[X2ISPANDA/lrcshare-v3](https://github.com/X2ISPANDA/lrcshare-v3)
 
@@ -92,7 +92,7 @@
 
 ### 云函数与账号服务（mail.lrcshare.com）
 
-主站托管于 GitHub Pages（纯静态），服务端能力统一放在 Netlify 函数站，经 `mail.lrcshare.com` 子域（灰云 CNAME）对外提供：
+主站由自建 VPS（Nginx + SSR）承载，服务端函数能力经 `mail.lrcshare.com` 子域对外提供：
 
 - **邮件通知**：新投稿即时通知站长；审核结果（通过 / 拒绝及原因）邮件通知投稿人；发信状态全程可感知，9 类常见 SMTP 错误翻译为中文结论并保留原始错误；管理端发信接口校验管理员会话、锁死单收件人（无开放中继）、CORS 收紧为 `*.lrcshare.com`；审核邮件在整条发布链成功后才发送，杜绝中途失败重试导致的重发；后台邮件日志页可查每封邮件的发送结果
 - **账号 / 投稿 / 评论函数**：Better Auth 主入口（`/api/auth/*`）、本人资料 / 我的投稿 / 换绑邮箱（`/api/account/*`）、登录投稿写入（`/api/submissions/create`）、账号评论（`/api/comments`）、邀请激活 / 邮箱短链验证 / 密码重置短链，以及后台账号 / 认证用户 / 评论管理（`/api/admin/*`）
@@ -150,9 +150,11 @@ npm run docs:dev       # API 文档站（可选）
 
 ```
 访客浏览器
-   │  静态页（SSG HTML/JS/CSS）
+   │  HTTPS（Nginx 80/443）
    ▼
-GitHub Pages（lrcshare.com）◄── GitHub Actions：push 到 main 即构建 + 每 6 小时定时重建 + 支持手动触发
+自建 VPS · lrcshare.com ◄── GitHub Actions：push 到 main → rsync 源码 → SSH 触发服务器本地构建并重启
+   │  ├─ SSR 路由：proxy_pass 127.0.0.1:3100（vite-ssg 预渲染 + 运行时渲染）
+   │  └─ 其余：/srv/lrcshare/prod 静态产物（1690+ 页 SSG）
    │
    ├─► Supabase（Postgres / Auth / RLS / RPC）——主数据源
    │     └─ identity schema——Better Auth 账号库（与 public 业务隔离）
@@ -190,7 +192,7 @@ GitHub Pages（lrcshare.com）◄── GitHub Actions：push 到 main 即构建
 ## 目录结构
 
 ```
-├── .github/workflows/   # deploy.yml：SSG 构建 → GitHub Pages（push + 6h cron + 手动）
+├── .github/workflows/   # deploy.yml：push → rsync 源码到 VPS → SSH 触发服务器本地构建与重启
 ├── cloudflare/          # open-api（开放 API）· shared/（三端共享语言规则）
 ├── cloud-fn/            # 阿里云函数计算：image-backup（图片灾备转存）· netease-stream（网易云取链·SCF备用）
 ├── docs/                # API 文档站（VitePress → api.lrcshare.com/docs/）

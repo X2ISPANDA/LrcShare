@@ -1,5 +1,6 @@
 import { ElMessage } from 'element-plus'
 import { supabaseAdmin as supabase } from './supabase'
+import { IN_BATCH_SIZE, queryInBatches, uniqueIds } from './supabaseBatch'
 import type { ApiUsageDailyRow, ApiUsageRow } from './types'
 
 /**
@@ -40,8 +41,14 @@ async function postUsage(body: Record<string, unknown>): Promise<unknown[]> {
     headers,
     body: JSON.stringify(body),
   })
-  const json = await res.json().catch(() => ({}))
-  if (!res.ok) throw new Error(json.message || '用量查询失败')
+  const json = await res.json().catch(() => null)
+  if (!res.ok) {
+    // 不再统一落到「用量查询失败」：接口地址配错时会打到别的站点，
+    // 返回体是 {error:...} 或 HTML，把真实原因吞掉会误诊成权限问题。
+    const msg = (json && (json.message || json.error)) || `接口返回 HTTP ${res.status}，且响应不是 JSON`
+    throw new Error(msg)
+  }
+  if (!json) throw new Error('用量接口返回了非 JSON 内容，请检查接口地址配置')
   return (json.data && json.data.rows) || []
 }
 
@@ -223,11 +230,23 @@ export interface GetPageOpts extends GetAllOpts {
 
 export const adminApi = {
   async getAll<T = any>(table: string, opts: GetAllOpts = {}): Promise<T[]> {
-    let q = supabase.from(table).select(opts.select || '*')
-    if (opts.order) q = q.order(opts.order, { ascending: opts.ascending !== false })
-    if (opts.eq) for (const [k, v] of Object.entries(opts.eq)) q = q.eq(k, v)
-    if (opts.in) for (const [k, v] of Object.entries(opts.in)) q = q.in(k, v)
-    const { data, error } = await q
+    const build = (inOpts: Record<string, unknown[]>) => {
+      let q = supabase.from(table).select(opts.select || '*')
+      if (opts.order) q = q.order(opts.order, { ascending: opts.ascending !== false })
+      if (opts.eq) for (const [k, v] of Object.entries(opts.eq)) q = q.eq(k, v)
+      for (const [k, v] of Object.entries(inOpts)) q = q.in(k, v)
+      return q
+    }
+    const inEntries = Object.entries(opts.in || {})
+    // 单列 in 且取值超过分批阈值 → 分批串行查询（超长 in(...) URL 会被 Nginx 502）；
+    // 多列 in 同时分批会退化成笛卡尔积，仍按原单请求执行
+    if (inEntries.length === 1 && inEntries[0][1].length > IN_BATCH_SIZE) {
+      const [col, values] = inEntries[0]
+      const { data, error } = await queryInBatches(values, chunk => build({ [col]: chunk }))
+      if (error) throw error
+      return data as T[]
+    }
+    const { data, error } = await build(opts.in || {})
     if (error) throw error
     return (data || []) as T[]
   },
@@ -239,6 +258,8 @@ export const adminApi = {
     let q = supabase.from(table).select(opts.select || '*', { count: 'exact' })
     if (opts.order) q = q.order(opts.order, { ascending: opts.ascending !== false })
     if (opts.eq) for (const [k, v] of Object.entries(opts.eq)) q = q.eq(k, v)
+    // 分页 + count:'exact' 的总数与页码依赖单请求，分批会让每批各自 range/总数，
+    // 因此这里不做 in(...) 分批；传超大 id 列表请改用 getAll 或库端 RPC
     if (opts.in) for (const [k, v] of Object.entries(opts.in)) q = q.in(k, v)
     const from = (page - 1) * pageSize
     q = q.range(from, from + pageSize - 1)
@@ -314,11 +335,25 @@ export const adminApi = {
     if (error) throw error
   },
 
-  /** 批量删除：单请求 in()，替代 v2 的 for 循环逐条删 */
+  /** 批量删除：按批 in() 删除，替代 v2 的 for 循环逐条删（超大 in() 单请求会被 Nginx 502） */
   async removeBatch(table: string, ids: string[]): Promise<void> {
     if (!ids.length) return
-    const { error } = await supabase.from(table).delete().in('id', ids)
-    if (error) throw error
+    const unique = uniqueIds(ids)
+    let done = 0
+    for (let i = 0; i < unique.length; i += IN_BATCH_SIZE) {
+      const chunk = unique.slice(i, i + IN_BATCH_SIZE)
+      const { error } = await supabase.from(table).delete().in('id', chunk)
+      // 分批后不再是「全或无」：中途失败必须说清已删多少，否则用户会以为整批都没删
+      if (error) {
+        if (done > 0) {
+          error.message = `${error.message}（已成功删除 ${done} 条，请刷新后重试剩余 ${
+            unique.length - done
+          } 条）`
+        }
+        throw error
+      }
+      done += chunk.length
+    }
   },
 
   /** 按列条件删除（中间表关系同步用） */

@@ -16,8 +16,10 @@ LOCK=/var/lock/lrcshare-deploy.lock
 
 exec 9>"$LOCK"
 if ! flock -n 9; then
-  echo "已有部署在进行（$LOCK），退出" >&2
-  exit 1
+  # 与 Actions / auto-pull 共用同一把锁：另一个进程正在用同一份源码构建，
+  # 直接成功退出即可（不是失败，避免 Actions 被误标红）
+  echo "已有部署在进行（$LOCK），本次跳过"
+  exit 0
 fi
 
 cd "$SRC"
