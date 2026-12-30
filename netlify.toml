@@ -110,6 +110,27 @@
   status = 200
   force = true
 
+# /api/status → function（关于页「系统状态」卡片，公开只读，结果缓存 30s）
+[[redirects]]
+  from = "/api/status"
+  to = "/.netlify/functions/status"
+  status = 200
+  force = true
+
+# /api/admin/cache-purge → function（后台写库成功后清 SSR 渲染缓存，仅管理员可调）
+[[redirects]]
+  from = "/api/admin/cache-purge"
+  to = "/.netlify/functions/admin-cache-purge"
+  status = 200
+  force = true
+
+# /api/admin/submission-publish → function（后台审核通过落库：与站长免审共用 _lib/submission-publish.mjs）
+[[redirects]]
+  from = "/api/admin/submission-publish"
+  to = "/.netlify/functions/admin-submission-publish"
+  status = 200
+  force = true
+
 # /api/resolve-music → function（歌曲分享投稿：平台链接/嵌入代码识别 + 专辑曲目清单）
 [[redirects]]
   from = "/api/resolve-music"

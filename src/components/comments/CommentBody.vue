@@ -2,6 +2,11 @@
   <div class="min-w-0">
     <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
       <span class="text-sm font-medium text-gray-800">{{ comment.author?.name || '已注销用户' }}</span>
+      <span
+        v-if="comment.author?.is_owner"
+        class="inline-flex items-center rounded-full border border-pink-200 bg-pink-50 px-1.5 py-0.5 text-[11px] font-medium leading-none text-pink-600"
+        title="站长"
+      >站长</span>
       <span v-if="comment.reply_to" class="text-xs text-gray-400">
         回复 <span class="text-gray-500">@{{ comment.reply_to.name }}</span>
       </span>

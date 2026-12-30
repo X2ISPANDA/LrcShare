@@ -6,6 +6,7 @@
       <div v-if="loading" class="text-center py-8 text-gray-400">加载中...</div>
       <div v-else-if="article?.content" class="article-content" v-html="mdToHtml(article.content)"></div>
       <div v-else class="text-center py-8 text-gray-400">数据库未配置关于页内容，请执行 extras.sql</div>
+      <!-- 系统状态已移到首页（优秀贡献者下方），关于页不再重复展示 -->
     </div>
   </main>
 </template>

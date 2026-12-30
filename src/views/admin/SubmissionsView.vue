@@ -39,6 +39,8 @@
               <span class="font-medium">{{ row.label }}</span>
             </template>
             <template v-else>
+              <el-tag v-if="row.row.deleted_at" type="danger" size="small" class="mr-1">删除</el-tag>
+              <el-tag v-if="row.row.type === 'update'" type="primary" size="small" class="mr-1">修改</el-tag>
               <el-tag v-if="row.row.song_data?.type === 'profile'" type="warning" size="small">资料更新</el-tag>
               <el-tag v-else-if="row.row.song_data?.type === 'song_version'" type="success" size="small" class="mr-1">补充版本</el-tag>
               <template v-if="row.row.song_data?.type !== 'profile'">{{ row.row.song_data?.title || '—' }}</template>
@@ -70,6 +72,10 @@
               <el-button v-if="row.kind === 'batch'" link type="success" size="small" @click="openBatchReviewForBatch(row as ListEntry)">审核整批</el-button>
               <el-button v-else link type="primary" size="small" @click="openReview(row.row)">审核</el-button>
             </template>
+            <template v-else-if="tab === 'deleted'">
+              <el-button link type="danger" size="small" @click="finalizeDelete(row.row)">确认删除</el-button>
+              <el-button link type="info" size="small" @click="rejectDelete(row.row)">拒绝删除</el-button>
+            </template>
             <template v-else>
               <el-button link type="danger" size="small" @click="recallRow(row)">
                 {{ row.kind === 'batch' ? '撤回整批' : '撤回' }}
@@ -87,6 +93,8 @@
                   <el-tag type="warning" size="small" class="mr-1">批量</el-tag>{{ row.label }}
                 </template>
                 <template v-else>
+                  <el-tag v-if="row.row.deleted_at" type="danger" size="small" class="mr-1">删除</el-tag>
+                  <el-tag v-if="row.row.type === 'update'" type="primary" size="small" class="mr-1">修改</el-tag>
                   <el-tag v-if="row.row.song_data?.type === 'profile'" type="warning" size="small">资料更新</el-tag>
                   <el-tag v-else-if="row.row.song_data?.type === 'song_version'" type="success" size="small" class="mr-1">补充版本</el-tag>
                   <template v-if="row.row.song_data?.type !== 'profile'">{{ row.row.song_data?.title || '—' }}</template>
@@ -101,6 +109,10 @@
           <div class="mt-2 pt-2 border-t border-gray-50">
             <el-button v-if="tab === 'pending' && row.kind === 'batch'" link type="success" size="small" @click="openBatchReviewForBatch(row)">审核整批</el-button>
             <el-button v-else-if="tab === 'pending'" link type="primary" size="small" @click="openReview(row.row)">审核</el-button>
+            <template v-else-if="tab === 'deleted'">
+              <el-button link type="danger" size="small" @click="finalizeDelete(row.row)">确认删除</el-button>
+              <el-button link type="info" size="small" @click="rejectDelete(row.row)">拒绝删除</el-button>
+            </template>
             <el-button v-else link type="danger" size="small" @click="recallRow(row)">
               {{ row.kind === 'batch' ? '撤回整批' : '撤回' }}
             </el-button>
@@ -163,7 +175,7 @@
       </template>
     </el-dialog>
 
-    <!-- 审核：补充歌词版本（song_version：只挂版本到已有歌曲，弹窗精简为信息+歌词只读预览） -->
+    <!-- 审核：补充歌词版本 / 用户修改申请（只挂版本或写回既有版本，弹窗精简为信息+歌词只读预览） -->
     <el-dialog v-else-if="isVersionReview" v-model="showReview" title="投稿审核（补充歌词版本）" width="760px" :close-on-click-modal="false">
       <template v-if="review">
         <!-- 投稿人信息 -->
@@ -204,9 +216,77 @@
       </template>
     </el-dialog>
 
+    <!-- 审核：已发布内容的整包修改（逐字段看「线上原值 → 本次申请」，勾选采纳；未采纳保持原值） -->
+    <el-dialog v-else-if="isPackageUpdateReview" v-model="showReview" title="投稿审核（修改已发布内容）" width="860px" :close-on-click-modal="false">
+      <template v-if="review">
+        <div class="bg-gray-50 rounded-lg p-3 mb-3 text-sm text-gray-600">
+          <span class="font-medium text-gray-800">{{ review.user_name }}</span>
+          <span class="mx-2 text-gray-300">|</span>
+          <span>{{ formatTime(review.created_at) }}</span>
+          <el-tag size="small" class="ml-2" type="primary">修改已发布内容</el-tag>
+          <span class="ml-2 text-xs text-gray-400">歌词版本：{{ review.edited_data?.version_id }}</span>
+        </div>
+
+        <div class="text-xs text-gray-500 mb-2 flex items-start justify-between gap-3">
+          <span>只显示本次<b class="text-gray-700">有变化</b>的字段；勾选即采纳，未勾选的保持线上原值。歌词不拆字段，整体采纳或不采纳。</span>
+          <el-checkbox v-model="showAllUpdateFields" size="small" class="shrink-0">显示全部字段</el-checkbox>
+        </div>
+
+        <el-table v-loading="updateLoading" :data="updateDiffRows" size="small" border max-height="42vh" row-key="key">
+          <el-table-column label="采纳" width="64" align="center">
+            <template #default="{ row }">
+              <el-checkbox v-model="updateApproved[row.key]" />
+            </template>
+          </el-table-column>
+          <el-table-column prop="label" label="字段" width="88" />
+          <el-table-column label="线上原值" min-width="200">
+            <template #default="{ row }">
+              <span class="text-gray-500 break-words">{{ row.oldText }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="本次申请" min-width="200">
+            <template #default="{ row }">
+              <span class="break-words" :class="row.changed ? 'text-pink-600 font-medium' : 'text-gray-400'">{{ row.newText }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <!-- 新建艺术家：审核端就地补 ID（与投稿审核同一套交互），未补全不能通过 -->
+        <div v-if="updateMissingArtistFields.length" class="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+          <div class="text-xs text-amber-800 mb-2">本次含新建艺术家，请点击其头像补全 ID（未补全不能通过）：</div>
+          <div v-for="f in updateMissingArtistFields" :key="f.key" class="mb-2">
+            <div class="text-xs text-gray-500 mb-1">{{ f.label }}</div>
+            <ArtistTagInput
+              :model-value="review.edited_data[f.key]"
+              :artists="artists"
+              admin
+              :filter-type="f.type"
+              @update:model-value="(v: any) => setEditedField(f.key, v)"
+              @artist-saved="onArtistSaved"
+            />
+          </div>
+        </div>
+
+        <div class="mt-3">
+          <div class="text-xs text-gray-500 mb-1">歌词预览（{{ versionReviewFormat === 'ttml' ? 'TTML' : 'LRC' }}，只读）</div>
+          <LyricReviewPreview
+            :format="versionReviewFormat"
+            :ttml-text="review.edited_data?.ttml_text"
+            :lrc-text="review.edited_data?.lrc_text"
+          />
+        </div>
+      </template>
+
+      <template #footer>
+        <el-button @click="showReview = false">取消</el-button>
+        <el-button type="danger" plain :disabled="approving" @click="reject(review)">❌ 全部打回</el-button>
+        <el-button type="success" :loading="approving" @click="approve(review)">✅ 通过（采纳勾选字段）</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 审核：歌词类投稿（SongFormDialog review 模式：表单+投稿信息+歌词，通过发布/拒绝） -->
     <SongFormDialog
-      v-if="!isProfileReview && !isVersionReview"
+      v-if="!isProfileReview && !isVersionReview && !isPackageUpdateReview"
       v-model="showSongReview"
       mode="review"
       title="投稿审核"
@@ -370,6 +450,25 @@
             </el-button>
           </template>
         </el-table-column>
+        <el-table-column label="申请改动（✕ = 不采纳该字段）" min-width="230">
+          <template #default="{ row }">
+            <template v-if="row.row.type === 'update'">
+              <div v-if="(row.updateRows || []).length" class="flex flex-wrap gap-1">
+                <el-tag
+                  v-for="f in row.updateRows"
+                  :key="f.key"
+                  size="small"
+                  type="warning"
+                  closable
+                  :title="`原值：${f.oldText}`"
+                  @close="revertUpdateField(row, f)"
+                >{{ f.label }}：{{ f.newText }}</el-tag>
+              </div>
+              <span v-else class="text-xs text-gray-400">无字段改动</span>
+            </template>
+            <span v-else class="text-xs text-gray-300">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="行状态" width="160" align="center">
           <template #default="{ row, $index }">
             <template v-if="row.decision === 'reject'">
@@ -419,6 +518,22 @@
             <!-- 展开编辑区：字段行 = 标签 + 点按编辑（本行）+ ⚡（填充到勾选行/全部行） -->
             <div v-if="expandedId === r.row.id" class="px-3 pb-2.5 pt-2 border-t border-gray-50 space-y-2">
               <div class="text-xs text-gray-400">提交人：{{ r.row.user_name }}</div>
+              <!-- 修改申请：改动字段高亮，点 ✕ = 该字段不采纳（回退原值）；整条拒绝仍走下方「拒绝」 -->
+              <div v-if="r.row.type === 'update'" class="rounded border border-amber-200 bg-amber-50 px-2 py-1.5">
+                <div class="text-[11px] text-amber-700 mb-1">申请改动（点 ✕ = 该字段不采纳，恢复原值）</div>
+                <div v-if="(r.updateRows || []).length" class="flex flex-wrap gap-1">
+                  <el-tag
+                    v-for="f in r.updateRows"
+                    :key="f.key"
+                    size="small"
+                    type="warning"
+                    closable
+                    :title="`原值：${f.oldText}`"
+                    @close="revertUpdateField(r, f)"
+                  >{{ f.label }}：{{ f.newText }}</el-tag>
+                </div>
+                <span v-else class="text-[11px] text-gray-400">无字段改动</span>
+              </div>
               <div class="space-y-1.5 text-xs">
                 <div class="flex items-center gap-2">
                   <span class="w-8 shrink-0 text-gray-400">歌名</span>
@@ -605,13 +720,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { adminApi } from '@/lib/adminApi'
-// 后台统一使用 supabaseAdmin 原始客户端：不受前台图片源灾备切换影响，始终读写原始外链
-import { supabaseAdmin as supabase } from '@/lib/supabase'
 import { recomputeArtistTypes } from '@/lib/artistTypes'
-import { syncSongContributors, syncAlbumContributors } from '@/lib/contribRelations'
 import { contactLabel, GENRE_OPTIONS } from '@/lib/constants'
 import { useUiStore } from '@/stores/ui'
-import { splitLrcToVersions, rowsToLrcText, parseLrcToRows, detectTtmlLangs, saveLyricLines, rowsHaveWordTags } from '@/lib/lyricLines'
+import { splitLrcToVersions, rowsToLrcText, parseLrcToRows, rowsHaveWordTags } from '@/lib/lyricLines'
 import LyricReviewPreview from '@/components/common/LyricReviewPreview.vue'
 import LyricVersionsEditor from '@/components/common/LyricVersionsEditor.vue'
 import DurationInput from '@/components/common/DurationInput.vue'
@@ -637,6 +749,9 @@ interface ReviewItem {
   edited_data: any
   status: string
   created_at: string
+  /** create=新建投稿，update=用户申请修改已发布内容 */
+  type?: string
+  target_song_id?: string | null
   reject_reason?: string | null
   contact_value?: Record<string, any>
   contributor_id?: string | null
@@ -651,6 +766,8 @@ const tabs = [
   { key: 'pending', label: '待审核' },
   { key: 'approved', label: '已通过' },
   { key: 'rejected', label: '已拒绝' },
+  // 删除申请：用户已把投稿移入垃圾箱（deleted_at 非空），审核端在这里确认或拒绝
+  { key: 'deleted', label: '删除' },
 ]
 
 const submissions = ref<any[]>([])
@@ -665,9 +782,12 @@ const selected = ref<any[]>([])
 const tableRef = ref()
 
 const counts = computed(() => ({
-  pending: submissions.value.filter(s => s.status === 'pending').length,
+  pending: submissions.value.filter(s => s.status === 'pending' && !s.deleted_at).length,
 }))
-const listSource = computed(() => submissions.value.filter(s => s.status === tab.value))
+/** 列表数据源：软删（垃圾箱）的行只出现在「删除」页签，其余页签默认过滤 deleted_at IS NOT NULL */
+const listSource = computed(() => submissions.value.filter(s =>
+  tab.value === 'deleted' ? !!s.deleted_at : !s.deleted_at && s.status === tab.value,
+))
 
 /**
  * 待审核列表按批次折叠：批量投稿（batch_id 相同）合并为一个分组行，单曲投稿各占一行。
@@ -689,9 +809,11 @@ interface ListEntry {
 
 const displayList = computed<ListEntry[]>(() => {
   const pendingTab = tab.value === 'pending'
+  // 删除页签与待审核一样逐条列出（垃圾箱行不按批次折叠）
+  const noGroup = pendingTab || tab.value === 'deleted'
   // 已通过/已拒绝的批次行取全状态（同批的通过/拒绝分散在两个 tab，
   // 撤回整批 / 勾选删除都以批为单位一次性处理，不用切 tab 分两次）；待审核只取本 tab 行
-  const groupSrc = pendingTab ? listSource.value : submissions.value
+  const groupSrc = noGroup ? listSource.value : submissions.value
   // 预分组：batch_id → 行数组（一趟 O(n)，避免循环内反复 filter 的 O(n·m)）
   const byBatch = new Map<string, any[]>()
   for (const row of groupSrc) {
@@ -705,7 +827,7 @@ const displayList = computed<ListEntry[]>(() => {
   const out: ListEntry[] = []
   for (const row of listSource.value) {
     const bid = row.batch_id
-    if (bid && !seen.has(bid)) {
+    if (!noGroup && bid && !seen.has(bid)) {
       seen.add(bid)
       const all = byBatch.get(bid) || [row]
       const sd = all[0].song_data || {}
@@ -733,8 +855,8 @@ const displayList = computed<ListEntry[]>(() => {
           artist: artistNamesOf(sd),
         })
       }
-    } else if (!bid) {
-      out.push({ kind: 'single', row, label: row.song_data?.type === 'profile' ? '资料更新' : (row.song_data?.title || '—') })
+    } else if (noGroup || !bid) {
+      out.push({ kind: 'single', row, label: row.type === 'update' ? '修改已发布内容' : row.song_data?.type === 'profile' ? '资料更新' : (row.song_data?.title || '—') })
     }
   }
   return out
@@ -824,8 +946,62 @@ const reviewSubmissionInfo = computed(() => {
   }
 })
 /** 打开审核（歌词类）：把 edited_data 映射为 SongFormDialog 的 initial 结构并直接打开表单 */
-function openReview(row: any) {
+/** 打开审核弹框：先按 id 重拉最新投稿再渲染。
+ *  列表是页面加载时的快照，用户可能在别处改过申请；用旧快照审核通过会把旧内容发布上线。 */
+const reviewOpeningId = ref('')
+async function openReview(row: any) {
+  if (!row?.id) return
+  if (reviewOpeningId.value === row.id) return
+  reviewOpeningId.value = row.id
+  let latest = row
+  try {
+    const rows = await adminApi.getAll<any>('submissions', { eq: { id: row.id } })
+    const fresh = rows[0]
+    if (fresh) {
+      latest = { ...row, ...fresh }
+      const idx = submissions.value.findIndex(s => s.id === row.id)
+      if (idx >= 0) submissions.value[idx] = { ...submissions.value[idx], ...fresh }
+      if (JSON.stringify(fresh.song_data) !== JSON.stringify(row.song_data)) {
+        ElMessage.info('已载入该投稿的最新内容（列表数据已过期）')
+      }
+    }
+  } catch (e: any) {
+    // 读不到最新数据就不要用旧快照审核：宁可让人刷新列表
+    ElMessage.warning('读取最新投稿失败，请刷新列表后再审核：' + (e?.message || ''))
+    return
+  } finally {
+    reviewOpeningId.value = ''
+  }
+  openReviewWith(latest)
+}
+
+function openReviewWith(row: any) {
   const sd = normalizeSubmission(row)
+  // 修改申请（submissions.type='update'）：通过后由服务端写回既有版本/已发布歌曲
+  if (row.type === 'update') {
+    const previewLrc = sd.lrc_text?.trim()
+      || (Array.isArray(sd.versions) ? sd.versions.map((v: any) => v?.lrc).filter(Boolean).join('\n\n') : '')
+    review.value = {
+      ...row,
+      edited_data: {
+        ...sd,
+        title: sd.title || '已发布歌词内容',
+        lrc_text: previewLrc,
+        target_song_id: row.target_song_id || sd.target_song_id,
+        version_id: sd.version_id,
+      },
+    }
+    // 整包修改：字段级采纳默认全选，并异步补读目标歌曲当前值做「改前 → 改后」对比
+    if (sd.type === 'song') {
+      updateApproved.value = Object.fromEntries(UPDATE_FIELD_DEFS.map(f => [f.key, true]))
+      updateOriginal.value = null
+      showReview.value = true
+      void loadUpdateOriginal(review.value)
+      return
+    }
+    showReview.value = true
+    return
+  }
   // 已关联库内专辑 → 预填库内封面/年份/简介/专辑艺术家（改了发布时写回；投稿自带值仅在库内为空时作默认）
   if (sd.album_id) {
     const hit = albums.value.find(a => a.id === sd.album_id)
@@ -889,6 +1065,124 @@ function onReviewReject() {
 const isProfileReview = computed(() => review.value?.song_data?.type === 'profile')
 /** 补充歌词版本投稿（song_data.type === 'song_version'）：精简弹窗，通过时只写版本不建歌 */
 const isVersionReview = computed(() => review.value?.song_data?.type === 'song_version')
+/** 已发布内容的整包修改（复用投稿表单：song_data.type === 'song' + version_id）：逐字段采纳 */
+const isPackageUpdateReview = computed(() => review.value?.type === 'update' && review.value?.edited_data?.type === 'song')
+
+/** 整包修改可逐字段采纳的字段（与 service 端 UPDATE_METADATA_KEYS + lyrics 同口径） */
+const UPDATE_FIELD_DEFS = [
+  { key: 'title', label: '歌名' },
+  { key: 'artists', label: '歌手' },
+  { key: 'lyricist_arr', label: '作词' },
+  { key: 'composer_arr', label: '作曲' },
+  { key: 'arranger_arr', label: '编曲' },
+  { key: 'album', label: '专辑' },
+  { key: 'duration', label: '时长' },
+  { key: 'track', label: '曲目号' },
+  { key: 'video_url', label: '视频链接' },
+  { key: 'lyrics', label: '歌词内容' },
+] as const
+
+/** 字段采纳状态（打开审核时默认全选）；key 与 UPDATE_FIELD_DEFS 一致 */
+const updateApproved = ref<Record<string, boolean>>({})
+/** 目标歌曲的当前值（用于「线上原值」列；读取失败只影响对比，不阻断审核） */
+const updateOriginal = ref<any>(null)
+/** 「显示全部字段」开关：默认只列本次真正有变化的字段，避免像「整包重写一遍」 */
+const showAllUpdateFields = ref(false)
+const updateLoading = ref(false)
+
+/** 读取整包修改的目标歌曲当前值：歌曲行 + 专辑 + 贡献关系 + 目标版本歌词（用于判断歌词是否真的改了） */
+async function loadUpdateOriginal(sub: any) {
+  updateLoading.value = true
+  try {
+    const songId = sub?.target_song_id || sub?.edited_data?.target_song_id
+    if (!songId) return
+    const versionId = String(sub?.edited_data?.version_id || '')
+    const [songs, contribs, versionRows, lineRows] = await Promise.all([
+      adminApi.getAll('songs', { select: 'id,title,album_id,duration,track,video_url', eq: { id: songId } }),
+      adminApi.getAll('song_contributors', { select: 'artist_id,role', eq: { song_id: songId } }),
+      versionId
+        ? adminApi.getAll('lyric_versions', { select: 'id,format,ttml_text', eq: { id: versionId } })
+        : Promise.resolve([] as any[]),
+      versionId
+        ? adminApi.getAll('song_lyric_lines', { select: 'seq,time_ms,end_ms,text', eq: { version_id: versionId } })
+        : Promise.resolve([] as any[]),
+    ])
+    const song = songs[0] || null
+    const album = song?.album_id
+      ? (await adminApi.getAll('albums', { select: 'id,name,year', eq: { id: song.album_id } }))[0] || null
+      : null
+    updateOriginal.value = { song, album, contributors: contribs, version: versionRows[0] || null, lines: lineRows }
+  } catch (e: any) {
+    console.warn('[审核] 读取歌曲当前值失败（对比列降级）:', e?.message || e)
+    ElMessage.warning('读取歌曲当前值失败，对比列仅显示本次申请值')
+  } finally {
+    updateLoading.value = false
+  }
+}
+
+/** 歌词是否真的改过：TTML 比原文；LRC 比「时间戳|结束时间|文本」行签名 */
+function lyricsChangedOf(orig: any, ed: any) {
+  if (!ed || !orig) return false
+  const sigOfRows = (rows: any[]) => rows
+    .map((r: any) => `${r.time_ms ?? ''}|${r.end_ms ?? ''}|${String(r.text || '').trim()}`)
+    .join('\n')
+  const isTtml = orig.version?.format === 'ttml' || String(ed.ttml_text || '').trim()
+  if (isTtml) {
+    return String(orig.version?.ttml_text || '').trim() !== String(ed.ttml_text || '').trim()
+  }
+  const oldRows = (orig.lines || []).slice().sort((a: any, b: any) => (a.seq || 0) - (b.seq || 0))
+  return sigOfRows(oldRows) !== sigOfRows(parseLrcToRows(ed.lrc_text || ''))
+}
+
+/** 线上原值 vs 本次申请：全部字段行（含 changed 标记）。
+ *  单曲审核对比表与批量审核「改动字段」高亮共用同一份口径，避免两处判断不一致 */
+function buildUpdateRows(orig: any, ed: any) {
+  const nameOf = (id: string) => artists.value.find(a => a.id === id)?.name || id
+  const namesOf = (arr: any[]) => (arr || []).map((t: any) => (typeof t === 'string' ? t : t?.name)).filter(Boolean).join(' / ') || '—'
+  const oldNames = (role: string) => {
+    if (!orig) return '读取中…'
+    return orig.contributors.filter((c: any) => c.role === role).map((c: any) => nameOf(c.artist_id)).join(' / ') || '—'
+  }
+  const albumText = (name?: string | null, year?: any) => (name ? `${name}${year ? `（${year}）` : ''}` : '—')
+  const rows = [
+    { key: 'title', label: '歌名', oldText: orig?.song?.title || '—', newText: ed.title || '—' },
+    { key: 'artists', label: '歌手', oldText: oldNames('singer'), newText: namesOf(ed.artists) },
+    { key: 'lyricist_arr', label: '作词', oldText: oldNames('lyricist'), newText: namesOf(ed.lyricist_arr) },
+    { key: 'composer_arr', label: '作曲', oldText: oldNames('composer'), newText: namesOf(ed.composer_arr) },
+    { key: 'arranger_arr', label: '编曲', oldText: oldNames('arranger'), newText: namesOf(ed.arranger_arr) },
+    { key: 'album', label: '专辑', oldText: albumText(orig?.album?.name, orig?.album?.year), newText: albumText(ed.album, ed.year) },
+    { key: 'duration', label: '时长', oldText: orig?.song?.duration || '—', newText: ed.duration || '—' },
+    { key: 'track', label: '曲目号', oldText: orig?.song?.track != null ? String(orig.song.track) : '—', newText: ed.track != null && ed.track !== '' ? String(ed.track) : '—' },
+    { key: 'video_url', label: '视频链接', oldText: orig?.song?.video_url || '—', newText: ed.video_url || '—' },
+    { key: 'lyrics', label: '歌词内容', oldText: '（该版本原歌词）', newText: '（见下方预览）', changed: lyricsChangedOf(orig, ed) },
+  ]
+  return rows.map(r => ({ ...r, changed: 'changed' in r ? Boolean((r as any).changed) : r.oldText !== r.newText }))
+}
+
+/** 审核对比行：线上原值 vs 本次申请；默认只保留有变化的字段（歌词行按真实内容判断） */
+const updateDiffRows = computed(() => {
+  const ed = review.value?.edited_data
+  if (!ed) return []
+  const rows = buildUpdateRows(updateOriginal.value, ed)
+  return showAllUpdateFields.value ? rows : rows.filter(r => r.changed)
+})
+
+/** 审核端就地改写 edited_data 的某个字段（整包修改补新建艺术家 ID 用） */
+function setEditedField(key: string, value: any) {
+  if (!review.value) return
+  review.value.edited_data[key] = value
+}
+
+/** 本次申请里仍缺 ID 的新建艺术家所在字段（审核端就地补 ID，未补全不能通过） */const updateMissingArtistFields = computed(() => {
+  const ed = review.value?.edited_data
+  if (!ed) return [] as { key: string; label: string; type: string }[]
+  return [
+    { key: 'artists', label: '歌手', type: 'singer' },
+    { key: 'lyricist_arr', label: '作词', type: 'lyricist' },
+    { key: 'composer_arr', label: '作曲', type: 'composer' },
+    { key: 'arranger_arr', label: '编曲', type: 'arranger' },
+  ].filter(f => (ed[f.key] || []).some((t: any) => t && !t.id))
+})
 
 /** 补充版本投稿的歌词格式：由数据字段直接决定（有 ttml_text 即 TTML；LRC 再看是否带词级），不做输入猜测 */
 const versionReviewFormat = computed<'ttml' | 'enhanced' | 'lrc'>(() => {
@@ -1163,6 +1457,11 @@ const approving = ref(false)
 /** 单曲审核通过（弹窗内） */
 async function approve(sub: ReviewItem | null) {
   if (!sub || approving.value) return
+  // 修改申请走内容写回通道（只改既有歌词版本，不建歌、不建版本）
+  if (sub.type === 'update') {
+    await approveContentUpdate(sub)
+    return
+  }
   approving.value = true
   try {
     const res = await publishSubmission(sub, newArtistsList.value)
@@ -1178,8 +1477,10 @@ async function approve(sub: ReviewItem | null) {
   }
 }
 
-/** 发布一条投稿（事务链：状态 → 建艺术家/补 type → 贡献者四路 → 专辑 → 歌曲 → 成功后发邮件）。
- *  单曲审核与批量通过共用；silent 时逐条静默（批量场景由调用方汇总结果）。
+/** 发布一条投稿（状态占位 → 建艺术家/补 type → 资料副作用 → 专辑 → 歌曲 / 歌词版本 → 记录产物）。
+ *  落库全部在服务端 netlify/functions/_lib/submission-publish.mjs（与站长免审直写共用同一份实现），
+ *  前端只保留可读预检、审核结果邮件与提示。单曲审核与批量通过共用；
+ *  silent 时逐条静默（批量场景由调用方汇总结果）。
  *  skipMail：批量按批合并邮件场景跳过单曲邮件（由调用方统一发 batch 邮件）。
  *  返回 'ok' | 'missing'（新建艺术家未填 ID）| 'error' */
 async function publishSubmission(sub: any, newList: { item: any; types: string[] }[], silent = false, skipMail = false): Promise<'ok' | 'missing' | 'error' | 'stale'> {
@@ -1188,19 +1489,18 @@ async function publishSubmission(sub: any, newList: { item: any; types: string[]
   // 补充歌词版本：只挂版本到已有歌曲，全程跳过建艺术家/专辑/歌曲
   const isVersion = sd?.type === 'song_version'
 
-  // 1. 校验新建艺术家必须填 ID（资料更新/补充版本无歌曲表单，跳过）；ID 在头像弹窗里填写
+  // 1. 预检（服务端同样会校验，这里只为给出可读提示）：新建艺术家必须填 ID；ID 不能撞库内已有艺术家
   if (!isProfile && !isVersion) {
     const missing = newList.filter(e => !e.item.id || !String(e.item.id).trim())
     if (missing.length) {
       if (!silent) ElMessage.error(`有 ${missing.length} 位新建艺术家未填写 ID（${missing.map(e => e.item.name).join('、')}），请点击其头像补全`)
       return 'missing'
     }
-    // ID 冲突预检：撞库内已有艺术家（且非本行同名绑定场景）提前拦下，避免 insert 时抛 PK 冲突
     const dup: string[] = []
     for (const e of newList) {
       const id = String(e.item.id).trim()
       const exists = artists.value.find(a => a.id === id)
-      // 本地池没有该 id → 是真新建，安全；有 → 若名字相同视为行内同名绑定（不该出现在 _new 清单，防御性放行），名字不同才是真冲突
+      // 本地池没有该 id → 是真新建，安全；有 → 若名字相同视为行内同名绑定（防御性放行），名字不同才是真冲突
       if (exists && exists.name !== e.item.name) dup.push(`${id}（${exists.name}）`)
     }
     if (dup.length) {
@@ -1209,285 +1509,45 @@ async function publishSubmission(sub: any, newList: { item: any; types: string[]
     }
   }
 
-  /** 本次发布新建的实体（删除已通过投稿时按引用检查级联回收）；声明在 try 外，供 catch 补偿回滚读取。
-   *  注意：song_version 投稿只写 lyric_version_ids，绝不写 song_id——撤回链按 song_id 删歌，误写会删掉目标歌曲 */
-  const refs: { song_id?: string; album_id?: string; artist_ids: string[]; contributor_id?: string; lyric_version_ids?: string[] } = { artist_ids: [] }
-
+  // 2. 服务端落库（状态占位 + 建实体 + 补偿回滚全在一处，后台与站长免审同源）
   try {
-    // 2. 更新投稿状态（条件更新：仅 pending 可被处理。重复触发时行已非 pending → 命中 0 行
-    //    返回 null → 立即中止整条发布链，不建实体、不发邮件，从数据库层杜绝重复发布/重复通知）
-    const updated = await adminApi.update('submissions', sub.id,
-      { status: 'approved', approved_at: new Date().toISOString() },
-      { filters: { status: 'pending' } })
-    if (!updated) {
+    const isUpdate = sub?.type === 'update'
+    // 修改申请：approved_fields = 高亮保留（未被 ✕ 撤销）的改动字段；并发校验靠 base_song_data
+    const updateFields: string[] = Array.isArray(sub?.__updateFields) ? sub.__updateFields : UPDATE_FIELD_DEFS.map(f => f.key)
+    const result = await adminApi.submissionPublish({
+      id: sub.id,
+      action: isUpdate ? 'content-update' : 'publish',
+      edited_data: sd,
+      base_song_data: isUpdate ? sub.song_data : undefined,
+      approved_fields: isUpdate ? updateFields : undefined,
+      new_artists: newList.map(e => ({ item: e.item, types: e.types })),
+    })
+    // stale = 该投稿已被处理过（重复点击/并发），提示同样关弹窗刷新
+    if (result.status === 'stale') {
       if (!silent) ElMessage.warning('该投稿已处理过，自动跳过（未重复发信）')
       return 'stale'
     }
+    const action = result.action || 'none'
 
-    // 3. 邮件通知已挪到整条发布链全部成功之后（见函数末尾 return 'ok' 前）：
-    //    旧实现此处状态刚改 approved 就发信，后续建实体步骤若在任何产物落库前失败，
-    //    catch 会把状态回滚成 pending，审核员重试即发出第二封「审核通过」邮件。
-    //    批量按批合并场景仍由 skipMail 跳过、调用方在批尾统一发 batch 邮件。
-
-    // 4. 插入新建艺术家并回填 ID；已有艺术家缺当前字段类型 → array_append 补上（资料更新/补充版本跳过）
-    const nameToId: Record<string, string> = {}
-    if (!isProfile && !isVersion) {
-      for (const e of newList) {
-        const id = String(e.item.id).trim()
-        nameToId[e.item.name] = id
-        // types 由歌曲关联派生：取该艺术家在本投稿各字段类型的并集
-        const derivedTypes = e.types.length ? e.types : ['singer']
-        await adminApi.insert('artists', {
-          id,
-          name: e.item.name,
-          types: derivedTypes,
-          is_show: e.item.is_show !== false,
-          sort: 0,
-          // 点击头像内联补全的信息（未补全则为空值，行为与原先一致）
-          avatar: e.item.avatar || '',
-          bio: e.item.bio || '',
-          aliases: e.item.aliases || [],
-          disambiguation: e.item.disambiguation || '',
-          urls: e.item.urls || {},
-        })
-        refs.artist_ids.push(id)
-        // 同步本地艺术家池：批量发布后续行的同名自动绑定 / 头像显示 / 歧义检测都依赖它
-        artists.value.push({
-          id, name: e.item.name, types: [...derivedTypes],
-          avatar: e.item.avatar || null, disambiguation: e.item.disambiguation || null,
-          aliases: e.item.aliases || [], bio: e.item.bio || '', urls: e.item.urls || {},
-          is_show: e.item.is_show !== false,
-        } as any)
-      }
-      for (const f of ARTIST_FIELDS) {
-        sd[f.key].forEach((item: any) => {
-          if (item && !item.id && nameToId[item.name]) item.id = nameToId[item.name]
-        })
-      }
-      // 已有艺术家被用于新字段类型（如歌手兼作词）→ 补 type（幂等，已含则跳过）。
-      // 同一艺术家跨字段出现时用本地缓存累计，避免后一次 update 覆盖前一次刚补的类型
-      const typeCache = new Map<string, string[]>()
-      for (const f of ARTIST_FIELDS) {
-        for (const item of sd[f.key] || []) {
-          if (!item?.id) continue
-          let types = typeCache.get(item.id)
-          if (!types) {
-            // 只处理库内已有的（本会话新建的上面 insert 已带全类型并集）
-            const exists = artists.value.find(a => a.id === item.id)
-            if (!exists) continue
-            types = [...(exists.types || ['singer'])]
-            typeCache.set(item.id, types)
-          }
-          if (!types.includes(f.type)) {
-            types.push(f.type)
-            await adminApi.update('artists', item.id, { types })
-          }
-        }
-      }
+    // 本地艺术家池同步：批量审核后续行的同名绑定 / 头像显示 / 歧义检测都依赖它
+    // （落库已在服务端完成，这里只补前端本地缓存，避免重复查询）
+    for (const e of newList) {
+      const id = String(e.item.id || '').trim()
+      if (!id || artists.value.some(a => a.id === id)) continue
+      artists.value.push({
+        id,
+        name: e.item.name,
+        types: e.types?.length ? [...e.types] : ['singer'],
+        avatar: e.item.avatar || null,
+        disambiguation: e.item.disambiguation || null,
+        aliases: e.item.aliases || [],
+        bio: e.item.bio || '',
+        urls: e.item.urls || {},
+        is_show: e.item.is_show !== false,
+      } as any)
     }
 
-    // 5. 作者归属（账号体系）：投稿必须登录，账号即作者，不再新建任何资料行
-    //    - 已关联旧贡献者（迁移前投稿）：沿用原 contributor_id
-    //    - 新投稿：直接取 submitter_account_id
-    //    - 历史匿名投稿两者都为空：保持 NULL，不做猜测性回填
-    const contactValue = sub.contact_value || {}
-    const bio = sub.submitter_bio != null ? String(sub.submitter_bio) : null
-    let contributorId = sub.contributor_id || sub.submitter_account_id || null
-    let action = 'none'
-
-    if (contributorId) {
-      if (sub.submitter_request_clear) {
-        await adminApi.callAdminAccounts({ action: 'profile-clear', id: contributorId })
-        action = 'clear'
-      } else if (sub.submitter_request_update) {
-        const patch: Record<string, unknown> = {
-          action: 'profile-update',
-          id: contributorId,
-          contact_value: contactValue,
-          public_contact: !!sub.submitter_public_contact,
-        }
-        if (bio !== null) patch.bio = bio
-        await adminApi.callAdminAccounts(patch)
-        action = 'update'
-      }
-    }
-
-    // 6+7. 专辑沿用/新建 + 插入歌曲（资料更新/补充版本无歌曲实体，跳过）
-    if (!isProfile && !isVersion) {
-      let albumId: string | null = sd.album_id || null
-      if (!albumId && sd.album) {
-        albumId = crypto.randomUUID()
-        const albumArtistIds = (sd.album_artists || []).map((a: any) => a.id).filter(Boolean)
-        await adminApi.insert('albums', {
-          id: albumId,
-          name: sd.album,
-          year: sd.year ? (parseInt(sd.year) || null) : null,
-          cover: sd.album_cover || '',
-          description: sd.album_desc || null,
-        })
-        await syncAlbumContributors(albumId, albumArtistIds)
-        refs.album_id = albumId
-      } else if (albumId) {
-        // 沿用已有专辑：审核表单里的专辑艺术家/封面/年份/简介与库内不同则写回（预填库内值，改了才生效）
-        const albumRow = albums.value.find(a => a.id === albumId)
-        const patch: Record<string, any> = {}
-        const newArtistIds = (sd.album_artists || []).map((a: any) => a.id).filter(Boolean)
-        const oldArtistIds = albumRow?.artist_ids || []
-        const artistIdsChanged = newArtistIds.length && JSON.stringify(newArtistIds) !== JSON.stringify(oldArtistIds)
-        if (sd.album_cover && sd.album_cover !== (albumRow?.cover ?? '')) patch.cover = sd.album_cover
-        if (sd.year) {
-          const y = parseInt(String(sd.year), 10) || null
-          if (y && y !== (albumRow?.year ?? null)) patch.year = y
-        }
-        if ((sd.album_desc || '') !== (albumRow?.description || '')) patch.description = sd.album_desc || null
-        if (Object.keys(patch).length) await adminApi.update('albums', albumId, patch)
-        if (artistIdsChanged) await syncAlbumContributors(albumId, newArtistIds)
-      }
-
-      // 插入歌曲（贡献关系只写 song_contributors 中间表，不再写旧列）
-      const songId = crypto.randomUUID()
-      refs.song_id = songId
-      const singerIds = (sd.artists || []).map((a: any) => a.id).filter(Boolean)
-      const lyricistIds = (sd.lyricist_arr || []).map((a: any) => a.id).filter(Boolean)
-      const composerIds = (sd.composer_arr || []).map((a: any) => a.id).filter(Boolean)
-      const arrangerIds = (sd.arranger_arr || []).map((a: any) => a.id).filter(Boolean)
-      await adminApi.insert('songs', {
-        id: songId,
-        title: sd.title,
-        album_id: albumId,
-        // 空时长统一落 null（不再写入空字符串，保持库内口径一致）
-        duration: sd.duration || null,
-        track: sd.track ? (parseInt(String(sd.track), 10) || null) : null,
-        lrc_text: sd.lrc_text,
-        cover: sd.cover || null,
-        video_url: sd.video_url || null,
-        status: 'published',
-        contributor_id: contributorId,
-        genres: sd.genres || [],
-      })
-      // 贡献关系唯一数据源：中间表（失败不静默——歌已插入但无关系行会导致前台不显示歌手）
-      try {
-        await syncSongContributors(songId, {
-          singer: singerIds, lyricist: lyricistIds, composer: composerIds, arranger: arrangerIds,
-        })
-      } catch (e: any) {
-        console.warn('[发布]中间表同步失败:', e?.message)
-        throw new Error(`歌曲已插入但贡献关系写入失败（${e?.message}），请撤回后重试`)
-      }
-      // 多语言版本：投稿/审核提交了 versions → 精确写行表（覆盖触发器按 lrc_text 的语言判定结果）
-      if (Array.isArray(sd.versions) && sd.versions.length) {
-        try {
-          const versions = sd.versions
-            .filter((v: any) => v.lrc?.trim())
-            .map((v: any) => ({ lang: v.lang?.trim() || 'zh', kind: v.kind, rows: parseLrcToRows(v.lrc) }))
-          await saveLyricLines(songId, versions, undefined, supabase)
-        } catch (e: any) {
-          console.warn('[发布]多语言版本写行表失败:', e?.message)
-          throw new Error(`歌曲已插入但多语言版本写入失败（${e?.message}），请撤回后重试`)
-        }
-      }
-      // TTML 版本落盘：审核编辑器产出的 ttml_versions（多版本：同语言变体如简/繁体，一气呵成）；
-      // 未经审核编辑的旧投稿回退 ttml_text 单版本（langs 内容检测）。
-      // is_primary 不设（legacy 版本占位），tab 排序按格式优先级 TTML 自然置顶
-      const ttmlVers: { lang: string; langs: string[]; text: string }[] = Array.isArray(sd.ttml_versions)
-        ? sd.ttml_versions
-        : (sd.ttml_text?.trim() ? [{ lang: '', langs: [], text: sd.ttml_text.trim() }] : [])
-      for (const v of ttmlVers) {
-        try {
-          let langs = v.langs?.length ? v.langs : null
-          if (!langs) {
-            // 整体判定：根 xml:lang 优先、正文众数兜底；零星英文 punchline 不产生 en 标签
-            langs = detectTtmlLangs(v.text)
-          }
-          const { error: ttmlErr } = await supabase.from('lyric_versions').insert({
-            id: 'lv_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12),
-            song_id: songId,
-            format: 'ttml',
-            source: 'user',
-            ttml_text: v.text,
-            langs,
-            status: 'published',
-            is_primary: false,
-            contributor_id: contributorId,
-          })
-          if (ttmlErr) throw ttmlErr
-        } catch (e: any) {
-          console.warn('[发布]TTML 版本写入失败:', e?.message)
-          throw new Error(`歌曲已插入但 TTML 版本写入失败（${e?.message}），请撤回后重试`)
-        }
-      }
-    }
-
-    // 7b. 补充歌词版本：只写 lyric_versions / 行表到已存在歌曲，跳过建歌/专辑/艺术家
-    if (isVersion) {
-      const targetSongId = sd.song_id
-      if (!targetSongId) throw new Error('投稿数据缺少目标歌曲 song_id，无法发布版本')
-      // 目标歌曲存在性预检（lyric_versions.song_id 有 FK，但提前给出可读报错）
-      const { data: songExists, error: songErr } = await supabase
-        .from('songs').select('id').eq('id', targetSongId).limit(1)
-      if (songErr) throw new Error(`目标歌曲校验失败：${songErr.message}`)
-      if (!songExists?.length) throw new Error(`目标歌曲 ${targetSongId} 不存在（可能已被删除），请拒绝该投稿`)
-
-      const newVersionIds: string[] = []
-      if (sd.ttml_text?.trim()) {
-        // TTML 版本：原文落盘，永不写行表（前台运行时解析）
-        const text = String(sd.ttml_text).trim()
-        // 整体判定：根 xml:lang 优先、正文众数兜底；零星英文 punchline 不产生 en 标签
-        let langs: string[] | null = detectTtmlLangs(text)
-        const vid = 'lv_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12)
-        const { error: ttmlErr } = await supabase.from('lyric_versions').insert({
-          id: vid,
-          song_id: targetSongId,
-          format: 'ttml',
-          source: 'user',
-          ttml_text: text,
-          langs,
-          status: 'published',
-          is_primary: false,
-          contributor_id: contributorId,
-        })
-        if (ttmlErr) throw ttmlErr
-        newVersionIds.push(vid)
-      } else {
-        // LRC/逐字版本：新建 lrc/enhanced 容器版本（挂本次贡献者）→ 写行表；
-        // 显式传 versionId，目标歌只有 TTML 无 lrc 容器时也能建（不触发 resolveDefaultLinesVersionId 抛错）
-        const versions = (Array.isArray(sd.versions) ? sd.versions : [])
-          .filter((v: any) => v.lrc?.trim())
-          .map((v: any) => ({ lang: v.lang?.trim() || 'und', kind: v.kind, rows: parseLrcToRows(v.lrc) }))
-        if (!versions.length) throw new Error('LRC 版本解析为空（无有效歌词行），请拒绝该投稿')
-        const allRows = versions.flatMap((v: any) => v.rows)
-        const format = rowsHaveWordTags(allRows) ? 'enhanced' : 'lrc'
-        const langs = [...new Set(versions.map((v: any) => v.lang).filter(Boolean))]
-        const vid = 'lv_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12)
-        const { error: lvErr } = await supabase.from('lyric_versions').insert({
-          id: vid,
-          song_id: targetSongId,
-          format,
-          source: 'user',
-          langs,
-          status: 'published',
-          is_primary: false,
-          contributor_id: contributorId,
-        })
-        if (lvErr) throw lvErr
-        try {
-          await saveLyricLines(targetSongId, versions, vid, supabase)
-        } catch (e: any) {
-          console.warn('[发布]补充版本行表写入失败:', e?.message)
-          throw new Error(`版本容器已创建但行表写入失败（${e?.message}），请撤回后重试`)
-        }
-        newVersionIds.push(vid)
-      }
-      // 只记录版本产物；song_id/album_id/artist_ids 刻意不写——撤回链按它们删歌/专辑/艺术家
-      refs.lyric_version_ids = newVersionIds
-    }
-
-    // 8. 记录发布产物（删除已通过投稿时级联回收用；失败不阻塞主流程）
-    adminApi.update('submissions', sub.id, { published_refs: refs }).catch(e => console.warn('记录发布产物失败:', e?.message))
-
-    // 9. 审核通过邮件：整条发布链全部成功后才发（失败回滚重试绝不会重发）；
-    //    邮件本身失败不阻塞发布（notifyByEmail 内部已 try-catch 提示）；
-    //    批量按批合并时 skipMail=true，由调用方在批尾统一发 batch 合并邮件。
+    // 3. 审核通过邮件：落库全部成功后才发（失败回滚绝不会重发）；邮件自身失败不阻塞发布
     if (!skipMail) {
       const to = await emailOf(sub)
       notifyByEmail({ action: 'approve', to, user_name: sub.user_name, song_title: isProfile ? '资料更新' : isVersion ? ('补充版本：' + (sd.song_title || sd.title)) : sd.title }, '通过', sub.user_name)
@@ -1498,27 +1558,84 @@ async function publishSubmission(sub: any, newList: { item: any; types: string[]
         ? '（已更新账号资料）'
         : isVersion
           ? '（已关联账号）'
-          : { none: '（已关联账号）', update: '（已更新账号资料）', clear: '（已清空账号资料）' }[action]
+          : ({ none: '（已关联账号）', update: '（已更新账号资料）', clear: '（已清空账号资料）' } as Record<string, string>)[action] || ''
       ElMessage.success(isProfile ? '已通过，账号资料已更新' : isVersion ? '审核通过，歌词版本已发布' + actionText : '审核通过，已发布' + actionText)
     }
+    // 4. 清 SSR 渲染缓存：失败只 warn，不影响审核结果（缓存会自然过期）
+    void adminApi.purgeSsrCache()
     return 'ok'
   } catch (e: any) {
-    // 补偿回滚：refs 有实际产物（新建艺术家/专辑/歌曲任一）→ 不能清 refs、
-    // 也不能拉回 pending（pending tab 无撤回按钮，重审会重复建歌）；
-    // 留在已通过 tab + 保留 refs，让「撤回」走级联回收后可重审。无任何产物才拉回 pending。
-    // 回滚用 fire-and-forget：回滚自身失败不能掩盖原始错误
-    const hasPartial = refs.artist_ids.length > 0 || !!refs.album_id || !!refs.song_id || (refs.lyric_version_ids?.length || 0) > 0
-    const rollback: Record<string, any> = hasPartial
-      ? { published_refs: refs }
-      : { status: 'pending', approved_at: null, published_refs: null }
-    adminApi.update('submissions', sub.id, rollback)
-      .catch(e2 => console.warn('[补偿回滚失败]', sub.song_data?.title, e2?.message))
-    // song_id 在 insert 前就赋值，「refs 含 song_id」≠「歌已建成」——
-    // 撤回链删不存在的行是 no-op，无需区分
-    const tip = hasPartial ? '（已建部分产物，请在已通过列表撤回本条回收后重试）' : '（已回滚到待审核）'
-    if (!silent) ElMessage.error('发布失败' + tip + '：' + e.message)
-    else console.warn('[批量发布失败]', sub.song_data?.title, tip, e?.message)
+    // 服务端已完成补偿回滚（有产物则保留并留在已通过，无产物拉回待审核），错误信息已带可操作提示
+    if (!silent) ElMessage.error('发布失败：' + (e?.message || e))
+    else console.warn('[批量发布失败]', sub.song_data?.title, e?.message || e)
     return 'error'
+  }
+}
+
+/** 审核通过一条修改申请（type=update）：
+ *  - 整包修改：按逐字段采纳结果写回（未采纳字段保持线上原值），歌词需整体采纳。 */
+async function approveContentUpdate(sub: any) {
+  if (!sub || approving.value) return
+  const isPackage = sub?.type === 'update'
+  if (isPackage) {
+    const missing = newArtistsList.value.filter(e => !e.item.id || !String(e.item.id).trim())
+    if (missing.length) {
+      ElMessage.error(`有 ${missing.length} 位新建艺术家未填写 ID（${missing.map(e => e.item.name).join('、')}），请在其头像处补全后再通过`)
+      return
+    }
+  }
+  approving.value = true
+  try {
+    const body: Record<string, unknown> = {
+      id: sub.id,
+      action: 'content-update',
+      edited_data: sub.edited_data,
+      // 打开审核时的申请原文：服务端比对不一致就 409（防止用旧快照把旧内容发布上线）
+      base_song_data: sub.song_data,
+    }
+    if (isPackage) {
+      body.approved_fields = UPDATE_FIELD_DEFS.filter(f => updateApproved.value[f.key]).map(f => f.key)
+      body.new_artists = newArtistsList.value.map(e => ({ item: e.item, types: e.types }))
+    }
+    const result = await adminApi.submissionPublish(body)
+    if (result.status === 'stale') {
+      ElMessage.warning('该修改申请已处理过，自动跳过（未重复发信）')
+      showReview.value = false
+      await load()
+      return
+    }
+    // 逐字段采纳结果以服务端为准（refs.approved_fields / not_approved_fields），前端只做中文标签映射
+    const refs = (result as any)?.refs || {}
+    const labelOfKey = (k: string) => UPDATE_FIELD_DEFS.find(f => f.key === k)?.label || k
+    const acceptedLabels = isPackage
+      ? (Array.isArray(refs.approved_fields)
+        ? refs.approved_fields.map(labelOfKey)
+        : UPDATE_FIELD_DEFS.filter(f => updateApproved.value[f.key]).map(f => f.label))
+      : []
+    const rejectedLabels = isPackage
+      ? (Array.isArray(refs.not_approved_fields)
+        ? refs.not_approved_fields.map(labelOfKey)
+        : UPDATE_FIELD_DEFS.filter(f => !updateApproved.value[f.key]).map(f => f.label))
+      : []
+    const to = await emailOf(sub)
+    notifyByEmail({
+      action: 'approve',
+      to,
+      user_name: sub.user_name,
+      song_title: (isPackage ? '修改已发布内容：' : '修改歌词内容：') + (sub.edited_data?.title || ''),
+      // 反馈给投稿人：哪些字段已生效、哪些未采纳（邮件正文展示）
+      update_summary: isPackage ? { accepted: acceptedLabels, rejected: rejectedLabels } : undefined,
+    }, '通过', sub.user_name)
+    ElMessage.success(isPackage
+      ? `审核通过，已按勾选字段更新${rejectedLabels.length ? `（${rejectedLabels.join('、')} 未采纳，保持原值）` : ''}`
+      : '审核通过，歌词内容已更新')
+    showReview.value = false
+    await load()
+    void adminApi.purgeSsrCache([`/song/${sub.target_song_id || sub.edited_data?.target_song_id}`, '/songs', '/'])
+  } catch (e: any) {
+    ElMessage.error('发布失败：' + (e?.message || e))
+  } finally {
+    approving.value = false
   }
 }
 
@@ -1574,10 +1691,42 @@ async function batchDelete() {
  *  拒绝的没有发布产物，直接状态回退；通过走产物回收链 */
 function recallRow(entry: any) {
   const rows = entry.kind === 'batch' && entry.rows ? entry.rows : [entry.row]
-  const approved = rows.filter((r: any) => r.status === 'approved')
-  const rejected = rows.filter((r: any) => r.status === 'rejected')
-  if (rejected.length) recallRejected(rejected)
+  // 修改申请（type=update）没有发布产物（只写回既有版本），撤回只回退状态，绝不能走删歌链
+  const updates = rows.filter((r: any) => r.type === 'update')
+  const rest = rows.filter((r: any) => r.type !== 'update')
+  const approved = rest.filter((r: any) => r.status === 'approved')
+  const rejected = rest.filter((r: any) => r.status === 'rejected')
+  if (updates.length || rejected.length) recallRejected([...updates, ...rejected])
   if (approved.length) recallSubmissions(approved)
+}
+
+/** 删除页签「确认删除」：产物在用户提交删除时已下线，这里只把状态定稿（垃圾箱中保持软删） */
+async function finalizeDelete(row: any) {
+  try {
+    await ElMessageBox.confirm('确认该用户的删除申请？内容保持下线，用户可在垃圾箱中彻底删除。', '确认删除', { type: 'warning' })
+  } catch { return }
+  try {
+    await adminApi.submissionPublish({ id: row.id, action: 'finalize-delete' })
+    ElMessage.success('已确认删除')
+    await load()
+  } catch (e: any) {
+    ElMessage.error('操作失败：' + (e?.message || e))
+  }
+}
+
+/** 删除页签「拒绝删除」：内容恢复上线，清空软删标记，状态还原 */
+async function rejectDelete(row: any) {
+  try {
+    await ElMessageBox.confirm('拒绝该删除申请？内容将重新上线。', '拒绝删除', { type: 'warning' })
+  } catch { return }
+  try {
+    await adminApi.submissionPublish({ id: row.id, action: 'reject-delete' })
+    ElMessage.success('已拒绝删除，内容已恢复上线')
+    await load()
+  } catch (e: any) {
+    ElMessage.error('操作失败：' + (e?.message || e))
+  }
+  void adminApi.purgeSsrCache()
 }
 
 /** 拒绝撤回：无发布产物，直接回待审核 */
@@ -1836,9 +1985,18 @@ const showBatchReview = ref(false)
 const batchPublishing = ref(false)
 /** 行数据：row 为原始投稿记录（id/user_name/投稿人联系方式等），sd 为规范化后的编辑态 song_data；
  *  decision 为行级审核决定（approve 默认 / reject），rejectReason 仅 reject 时有值 */
-const batchRows = ref<{ row: any; sd: any; decision: 'approve' | 'reject'; rejectReason?: string }[]>([])
+/** 批量审核行：修改申请额外带 originals（线上原值快照，✕ 回退用）与 updateRows（改动字段，高亮展示） */
+interface BatchRow {
+  row: any
+  sd: any
+  decision: 'approve' | 'reject'
+  rejectReason?: string
+  originals?: Record<string, any>
+  updateRows?: { key: string; label: string; oldText: string; newText: string; changed: boolean }[]
+}
+const batchRows = ref<BatchRow[]>([])
 /** 批量表内勾选的行（列头 ⚡ 仅应用到勾选行；空 = 全部行） */
-const batchSelected = ref<{ row: any; sd: any; decision: 'approve' | 'reject'; rejectReason?: string }[]>([])
+const batchSelected = ref<BatchRow[]>([])
 
 /** 移动端卡片勾选：与桌面表格勾选共用 batchSelected（列头 ⚡ / 勾选拒绝的语义不变） */
 function cardChecked(r: { row: any }): boolean {
@@ -1890,15 +2048,17 @@ function albumCoverOf(sd: any): string | undefined {
 const showAlbumDialog = ref(false)
 
 function openBatchReview() {
+  // 修改申请（type=update）同样进批量：同一套表格，改动字段高亮 + ✕ 撤销（撤销 = 该字段不采纳）
   const rows = selected.value.filter(s => s.status === 'pending' && s.song_data?.type !== 'profile' && s.song_data?.type !== 'song_version')
   if (!rows.length) {
-    ElMessage.warning('选中中没有待审核的歌曲投稿（资料更新/补充版本类请单曲审核）')
+    ElMessage.warning('选中中没有待审核的歌曲投稿（资料更新/补充版本请单曲审核）')
     return
   }
   batchRows.value = rows.map(r => ({ row: r, sd: normalizeSubmission(r), decision: 'approve' as const }))
   batchSelected.value = []
   filteredAlbums.value = albums.value
   showBatchReview.value = true
+  void loadUpdateDiffs()
 }
 
 /** 一键批量审核当前全部待审核歌曲（无需勾选；受搜索框过滤影响——搜了就只处理搜出来的） */
@@ -1912,6 +2072,7 @@ function openBatchReviewAll() {
   batchSelected.value = []
   filteredAlbums.value = albums.value
   showBatchReview.value = true
+  void loadUpdateDiffs()
 }
 
 /** 批次行「审核整批」：批量审核弹窗范围 = 该批全部待审核投稿 */
@@ -1925,6 +2086,93 @@ function openBatchReviewForBatch(entry: ListEntry) {
   batchSelected.value = []
   filteredAlbums.value = albums.value
   showBatchReview.value = true
+  void loadUpdateDiffs()
+}
+
+/** 批量读修改申请的线上原值：歌曲/贡献关系/专辑/版本歌词各一次批量查询（避免逐行 N+1） */
+async function loadUpdateDiffs() {
+  const rows = batchRows.value.filter(b => b.row.type === 'update' && b.sd?.type === 'song')
+  if (!rows.length) return
+  try {
+    const songIds = [...new Set(rows.map(b => b.row.target_song_id || b.sd.target_song_id).filter(Boolean))]
+    const versionIds = [...new Set(rows.map(b => String(b.sd.version_id || '')).filter(Boolean))]
+    const [songs, contribs, versions, lines] = await Promise.all([
+      songIds.length ? adminApi.getAll('songs', { select: 'id,title,album_id,duration,track,video_url', in: { id: songIds } }) : Promise.resolve([] as any[]),
+      songIds.length ? adminApi.getAll('song_contributors', { select: 'song_id,artist_id,role', in: { song_id: songIds } }) : Promise.resolve([] as any[]),
+      versionIds.length ? adminApi.getAll('lyric_versions', { select: 'id,format,ttml_text', in: { id: versionIds } }) : Promise.resolve([] as any[]),
+      versionIds.length ? adminApi.getAll('song_lyric_lines', { select: 'version_id,seq,time_ms,end_ms,text', in: { version_id: versionIds } }) : Promise.resolve([] as any[]),
+    ])
+    const albumIds = [...new Set(songs.map((s: any) => s.album_id).filter(Boolean))]
+    const albums = albumIds.length
+      ? await adminApi.getAll('albums', { select: 'id,name,year,cover,description', in: { id: albumIds } })
+      : ([] as any[])
+    for (const b of rows) {
+      const songId = b.row.target_song_id || b.sd.target_song_id
+      const song = songs.find((s: any) => s.id === songId) || null
+      const album = song?.album_id ? albums.find((a: any) => a.id === song.album_id) || null : null
+      const version = versions.find((v: any) => v.id === b.sd.version_id) || null
+      const contributors = contribs.filter((c: any) => c.song_id === songId)
+      const orig = { song, album, contributors, version, lines: lines.filter((l: any) => l.version_id === b.sd.version_id) }
+      const tagsOfRole = (role: string) => contributors
+        .filter((c: any) => c.role === role)
+        .map((c: any) => ({ id: c.artist_id, name: artists.value.find(a => a.id === c.artist_id)?.name || c.artist_id }))
+      // 原值快照：✕ 撤销某字段时回填成线上值
+      b.originals = {
+        title: song?.title ?? '',
+        duration: song?.duration ?? '',
+        track: song?.track ?? null,
+        video_url: song?.video_url ?? '',
+        album: album?.name ?? '',
+        album_id: song?.album_id ?? null,
+        year: album?.year ?? '',
+        album_cover: album?.cover || '',
+        album_desc: album?.description || '',
+        artists: tagsOfRole('singer'),
+        lyricist_arr: tagsOfRole('lyricist'),
+        composer_arr: tagsOfRole('composer'),
+        arranger_arr: tagsOfRole('arranger'),
+        ttml_text: version?.ttml_text || '',
+        version_format: version?.format || '',
+      }
+      b.updateRows = buildUpdateRows(orig, b.sd).filter((r: any) => r.changed)
+    }
+  } catch (e: any) {
+    console.warn('[批量审核] 读取修改申请原值失败（改动高亮降级）:', e?.message || e)
+  }
+}
+
+/** ✕ 撤销某字段的改动：值回退成线上原值，发布时该字段不计入 approved_fields（= 拒绝该字段） */
+function revertUpdateField(b: any, f: { key: string }) {
+  const org = b.originals || {}
+  const sd = b.sd
+  switch (f.key) {
+    case 'title': sd.title = org.title; break
+    case 'duration': sd.duration = org.duration || ''; break
+    case 'track': sd.track = org.track == null ? '' : String(org.track); break
+    case 'video_url': sd.video_url = org.video_url || ''; break
+    case 'album':
+      sd.album = org.album || ''
+      sd.album_id = org.album_id || null
+      sd.year = org.year ? String(org.year) : ''
+      sd.album_cover = org.album_cover || ''
+      sd.album_desc = org.album_desc || ''
+      sd.album_artists = []
+      break
+    case 'artists': case 'lyricist_arr': case 'composer_arr': case 'arranger_arr':
+      sd[f.key] = (org[f.key] || []).slice()
+      break
+    case 'lyrics':
+      if (org.version_format === 'ttml') {
+        sd.ttml_text = org.ttml_text || ''
+        sd.lrc_text = ''
+      } else {
+        sd.lrc_text = ''
+        sd.ttml_text = ''
+      }
+      sd.versions = []
+      break
+  }
+  void loadUpdateDiffs()
 }
 
 /** 行级决定：标记为通过（清除拒绝原因） */
@@ -2081,9 +2329,10 @@ async function publishBatch() {
     }
   }
   // 2) 通过行：发布链（单曲邮件跳过，合并到批尾发）
-  for (const { row, sd, decision } of batchRows.value) {
+  for (const b of batchRows.value) {
+    const { row, sd, decision } = b
     if (decision === 'reject') continue
-    const title = sd.title || row.user_name
+    const title = (row.type === 'update' ? '修改已发布内容：' : '') + (sd.title || row.user_name)
     // 同名歧义（库内同名人 ≥2 且未带 ID）程序无法判断 → 跳过待人工处理
     let ambiguous = false
     for (const f of ARTIST_FIELDS) {
@@ -2096,7 +2345,17 @@ async function publishBatch() {
       skipped.push(`「${title}」同名歧义`)
       continue
     }
-    const res = await publishSubmission({ ...row, edited_data: sd }, collectNewArtists(sd), true, true)
+    const res = await publishSubmission(
+      {
+        ...row,
+        edited_data: sd,
+        // 修改申请：只采纳仍保留高亮的改动字段（✕ 撤销的字段不写入）
+        __updateFields: row.type === 'update'
+          ? ((b.updateRows || []) as any[]).map(f => f.key)
+          : undefined,
+      },
+      collectNewArtists(sd), true, true,
+    )
     if (res === 'ok') {
       ok++
       addMailItem(row, title, 'approve')

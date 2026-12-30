@@ -238,6 +238,9 @@ CREATE TABLE music_shares (
   reject_reason text,
   reviewed_at timestamp with time zone,
   approved_at timestamp with time zone,
+  -- 作者自助删除（垃圾箱）：deleted_at 非空即视为已删除、前台立即下线；恢复时用 deleted_from_status 还原
+  deleted_at timestamp with time zone,
+  deleted_from_status text,
   created_at timestamp with time zone DEFAULT now() NOT NULL,
   updated_at timestamp with time zone DEFAULT now() NOT NULL,
   norm_title text GENERATED ALWAYS AS (lower(btrim(title))) STORED,
@@ -359,6 +362,10 @@ CREATE TABLE submissions (
   batch_size integer,
   published_refs jsonb,
   submitter_account_id text,
+  type text DEFAULT 'create'::text NOT NULL,
+  target_song_id text,
+  deleted_at timestamp with time zone,
+  deleted_from_status text,
   PRIMARY KEY (id)
 );
 
@@ -421,6 +428,8 @@ ALTER TABLE songs ADD CONSTRAINT songs_origin_check CHECK ((origin = ANY (ARRAY[
 ALTER TABLE songs ADD CONSTRAINT songs_status_chk CHECK ((status = ANY (ARRAY['published'::text, 'draft'::text])));
 ALTER TABLE songs ADD CONSTRAINT songs_album_id_fkey FOREIGN KEY (album_id) REFERENCES albums(id) ON DELETE SET NULL;
 ALTER TABLE submissions ADD CONSTRAINT submissions_status_chk CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text, 'withdrawn'::text])));
+ALTER TABLE submissions ADD CONSTRAINT submissions_type_chk CHECK ((type = ANY (ARRAY['create'::text, 'update'::text])));
+ALTER TABLE submissions ADD CONSTRAINT submissions_deleted_from_status_chk CHECK (((deleted_from_status IS NULL) OR (deleted_from_status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text, 'withdrawn'::text]))));
 
 -- Indexes
 CREATE UNIQUE INDEX api_keys_key_hash_uidx ON public.api_keys USING btree (key_hash);
@@ -445,6 +454,8 @@ CREATE INDEX idx_friends_sort ON public.friends USING btree (sort);
 CREATE INDEX lyric_versions_song_idx ON public.lyric_versions USING btree (song_id);
 CREATE INDEX lyric_versions_song_sort_idx ON public.lyric_versions USING btree (song_id, sort_order);
 CREATE INDEX mail_logs_created_at_idx ON public.mail_logs USING btree (created_at DESC);
+CREATE UNIQUE INDEX uq_music_shares_approved_platform ON public.music_shares USING btree (platform, platform_id) WHERE ((status = 'approved'::text) AND (deleted_at IS NULL));
+CREATE UNIQUE INDEX uq_music_shares_approved_song ON public.music_shares USING btree (norm_title, norm_artist) WHERE ((status = 'approved'::text) AND (deleted_at IS NULL) AND (norm_artist IS NOT NULL) AND (norm_artist <> ''::text));
 CREATE INDEX idx_music_shares_page_sort ON public.music_shares USING btree (((sort = 0)), sort, approved_at DESC) WHERE (status = 'approved'::text);
 CREATE INDEX idx_music_shares_pinned_until ON public.music_shares USING btree (created_at DESC) WHERE ((status = 'approved'::text) AND (pinned_until IS NOT NULL));
 CREATE INDEX idx_music_shares_status_created ON public.music_shares USING btree (status, created_at DESC);
@@ -465,6 +476,8 @@ CREATE INDEX idx_sponsors_datatime ON public.sponsors USING btree (datatime DESC
 CREATE INDEX idx_submissions_batch_id ON public.submissions USING btree (batch_id) WHERE (batch_id IS NOT NULL);
 CREATE INDEX idx_submissions_status ON public.submissions USING btree (status);
 CREATE INDEX idx_submissions_submitter_account_created ON public.submissions USING btree (submitter_account_id, created_at DESC) WHERE (submitter_account_id IS NOT NULL);
+CREATE INDEX idx_submissions_submitter_deleted ON public.submissions USING btree (submitter_account_id, deleted_at) WHERE (submitter_account_id IS NOT NULL);
+CREATE UNIQUE INDEX uq_submissions_pending_update ON public.submissions USING btree (submitter_account_id, target_song_id, ((song_data ->> 'version_id'::text))) WHERE ((type = 'update'::text) AND (status = 'pending'::text) AND (deleted_at IS NULL));
 
 -- Comments
 COMMENT ON TABLE albums IS '专辑表：存储音乐专辑信息';
@@ -588,6 +601,10 @@ COMMENT ON COLUMN submissions.batch_id IS '批次 ID（UUID）：同一次批量
 COMMENT ON COLUMN submissions.batch_size IS '批次内投稿总数（冗余存于批内每行）';
 COMMENT ON COLUMN submissions.published_refs IS '发布产物：{song_id, album_id, artist_ids[], contributor_id}——发布链新建的实体 ID，删除已通过投稿时按引用检查级联回收';
 COMMENT ON COLUMN submissions.submitter_account_id IS 'Better Auth 用户 ID（Neon）；NULL=历史/未关联投稿，不等同于 contributor_id';
+COMMENT ON COLUMN submissions.type IS '投稿动作：create=新建投稿（song/song_version/profile），update=修改已发布歌词内容（不新增版本）';
+COMMENT ON COLUMN submissions.target_song_id IS 'type=update 时的目标歌曲 ID；同时冗余在 song_data.target_song_id，便于审核端展示';
+COMMENT ON COLUMN submissions.deleted_at IS '软删时间：非空 = 已进垃圾箱；后台列表与用户列表默认过滤掉';
+COMMENT ON COLUMN submissions.deleted_from_status IS '删除前状态快照：恢复时据此还原 status（pending/approved/rejected/withdrawn）';
 
 -- Functions
 CREATE OR REPLACE FUNCTION public.admin_search_songs(p_q text)
@@ -694,6 +711,7 @@ BEGIN
   SELECT EXISTS (
     SELECT 1 FROM public.music_shares m
     WHERE m.status = 'pending'
+      AND m.deleted_at IS NULL
       AND m.platform = p_platform
       AND m.platform_id = p_platform_id
   ) INTO v_platform_pending;
@@ -702,6 +720,7 @@ BEGIN
   SELECT m.* INTO v_platform_row
   FROM public.music_shares m
   WHERE m.status = 'approved'
+    AND m.deleted_at IS NULL
     AND m.platform = p_platform
     AND m.platform_id = p_platform_id
   LIMIT 1;
@@ -711,6 +730,7 @@ BEGIN
     SELECT EXISTS (
       SELECT 1 FROM public.music_shares m
       WHERE m.status = 'pending'
+        AND m.deleted_at IS NULL
         AND m.norm_title = v_norm_title
         AND m.norm_artist = v_norm_artist
     ) INTO v_song_pending;
@@ -718,6 +738,7 @@ BEGIN
     SELECT m.* INTO v_song_row
     FROM public.music_shares m
     WHERE m.status = 'approved'
+      AND m.deleted_at IS NULL
       AND m.norm_title = v_norm_title
       AND m.norm_artist = v_norm_artist
     LIMIT 1;
@@ -1308,6 +1329,7 @@ AS $function$
     SELECT m.contributor_id AS account_id, count(*)::integer AS cnt
       FROM public.music_shares m
      WHERE m.status = 'approved'
+       AND m.deleted_at IS NULL
        AND m.contributor_id IS NOT NULL
      GROUP BY m.contributor_id
   ),

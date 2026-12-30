@@ -1,0 +1,11 @@
+[Unit]
+Description=每 5 分钟触发 LrcShare 健康巡检
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=lrcshare-health-check.service
+
+[Install]
+WantedBy=timers.target

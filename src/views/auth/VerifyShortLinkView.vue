@@ -19,6 +19,10 @@ import { onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useUserAuth } from '@/composables/useUserAuth'
 import { safeRedirect } from '@/lib/redirect'
+import { useHead } from '@unhead/vue'
+
+// 邮箱验证短链页是私有 SPA 路径（不走 SSR），标题只能在挂载后由 unhead 写入
+useHead({ title: '邮箱验证 - LrcShare' })
 
 const route = useRoute()
 const { refresh } = useUserAuth()

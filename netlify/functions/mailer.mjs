@@ -72,7 +72,7 @@ async function assertAdmin(req) {
 const isSingleEmail = v => /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(String(v || '').trim())
 
 /** 邮件 HTML 模板（迁移自 v2 server/index.js，保留品牌视觉） */
-function generateEmailHTML({ type, user_name, song_title, reject_reason, admin_email }) {
+function generateEmailHTML({ type, user_name, song_title, reject_reason, admin_email, update_summary }) {
   const now = new Date()
   const dateStr = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`
   const link = `<a href="${SITE_URL}" style="color:#ec4899;text-decoration:underline;">LrcShare</a>`
@@ -82,6 +82,18 @@ function generateEmailHTML({ type, user_name, song_title, reject_reason, admin_e
   const safeName = escapeHtml(user_name || '匿名用户')
   const safeTitle = escapeHtml(song_title || '')
   const safeReason = escapeHtml(reject_reason || '')
+
+  // 「修改已发布内容」逐字段采纳结果：已采纳 / 未采纳（保持线上原值）；标签同样转义
+  const summaryList = v => (Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.trim()).map(escapeHtml) : [])
+  const acceptedFields = summaryList(update_summary?.accepted)
+  const rejectedFields = summaryList(update_summary?.rejected)
+  const summaryHtml = (acceptedFields.length || rejectedFields.length)
+    ? `<div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:15px 20px;margin:0 0 20px;">
+        <p style="margin:0 0 8px;font-size:14px;font-weight:bold;color:#374151;">本次修改的处理结果</p>
+        ${acceptedFields.length ? `<p style="margin:0 0 6px;font-size:13px;color:#10b981;line-height:1.6;">已采纳：${acceptedFields.join('、')}</p>` : ''}
+        ${rejectedFields.length ? `<p style="margin:0;font-size:13px;color:#ef4444;line-height:1.6;">未采纳（保持线上原值）：${rejectedFields.join('、')}</p>` : ''}
+      </div>`
+    : ''
 
   const config = type === 'approve'
     ? { color: '#10b981', bgColor: '#d1fae5', title: '审核通过', emoji: '🎉', mainText: '恭喜！您的投稿已通过审核', detail: safeTitle ? `歌曲《${safeTitle}》已通过审核` : `您的歌词作品已通过审核` }
@@ -111,6 +123,7 @@ function generateEmailHTML({ type, user_name, song_title, reject_reason, admin_e
       <div style="background:${config.bgColor};border-left:4px solid ${config.color};padding:15px 20px;border-radius:0 8px 8px 0;margin:20px 0;">
         <p style="margin:0;font-size:14px;color:${config.color};line-height:1.6;">${config.detail}</p>
       </div>
+      ${summaryHtml}
     </div>
     <div style="background:#f9fafb;border-radius:8px;padding:20px;margin-bottom:30px;">
       <p style="margin:0 0 10px;font-size:14px;color:#6b7280;line-height:1.6;">${type === 'approve' ? `感谢您为 ${link} 做出的贡献！您的歌词作品将陪伴更多音乐爱好者。` : type === 'notify' ? `请前往 ${link} 管理后台及时审核处理。` : `感谢您对 ${link} 的关注与支持！期待您的下次投稿。`}</p>
@@ -232,6 +245,10 @@ function humanizeMailError(err) {
 // 预检需放行 Authorization（管理端会话令牌）。
 // 注意：CORS 只约束浏览器，非浏览器工具本就无视——真正的防线是管理端 action 的会话校验（assertAdmin）。
 const ALLOWED_ORIGIN = /^https:\/\/([a-z0-9-]+\.)*lrcshare\.com$/
+// 本地联调放行：仅当显式设置 MAIL_ALLOW_LOCAL_ORIGIN=1（只写本地 env 文件）时，
+// 允许来自 localhost / 127.0.0.1 任意端口的页面调用，否则浏览器预检不带 Allow-Origin 直接 Failed to fetch。
+const ALLOW_LOCAL_ORIGIN = String(process.env.MAIL_ALLOW_LOCAL_ORIGIN || '') === '1'
+const LOCAL_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/
 // ============ 发信日志（mail_logs 表） ============
 // 所有写操作 try-catch 包裹，**日志失败绝不阻塞发信**——日志是诊断，不能让日志挂了邮件也发不出去。
 // 使用 service_role key，不走浏览器 anon key（mail_logs RLS 对 anon 拒绝）。
@@ -283,7 +300,7 @@ function corsHeaders(req) {
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   }
-  if (ALLOWED_ORIGIN.test(origin)) h['Access-Control-Allow-Origin'] = origin
+  if (ALLOWED_ORIGIN.test(origin) || (ALLOW_LOCAL_ORIGIN && LOCAL_ORIGIN.test(origin))) h['Access-Control-Allow-Origin'] = origin
   return h
 }
 const json = (req, status, body) => new Response(JSON.stringify(body), { status, headers: corsHeaders(req) })
@@ -297,7 +314,7 @@ export default async (req) => {
   try {
     const body = await req.json()
     action = body.action
-    const { to, user_name, song_title, reject_reason, items } = body
+    const { to, user_name, song_title, reject_reason, items, update_summary } = body
     // 管理端 action（test/approve/reject/batch）必须携带有效登录会话；
     // notify（公开投稿通知，收件人固定 admin_email）免鉴权放行
     if (action !== 'notify' && !(await assertAdmin(req))) {
@@ -333,7 +350,7 @@ export default async (req) => {
     } else if (action === 'approve') {
       if (!to) { await _logSkipped(action, to, song_title, '投稿未留邮箱'); return json(req, 200, { success: true, skipped: true, reason: '投稿未留邮箱' }) }
       if (!isSingleEmail(to)) return json(req, 400, { success: false, error: 'to 必须为单个合法邮箱地址' })
-      mail = { to, subject: subjTitle ? `【LrcShare】恭喜！《${subjTitle}》审核通过` : '【LrcShare】恭喜！歌词审核通过', html: generateEmailHTML({ type: 'approve', user_name, song_title, admin_email: smtp.admin_email }) }
+      mail = { to, subject: subjTitle ? `【LrcShare】恭喜！《${subjTitle}》审核通过` : '【LrcShare】恭喜！歌词审核通过', html: generateEmailHTML({ type: 'approve', user_name, song_title, admin_email: smtp.admin_email, update_summary }) }
     } else if (action === 'reject') {
       if (!to) { await _logSkipped(action, to, song_title, '投稿未留邮箱'); return json(req, 200, { success: true, skipped: true, reason: '投稿未留邮箱' }) }
       if (!isSingleEmail(to)) return json(req, 400, { success: false, error: 'to 必须为单个合法邮箱地址' })

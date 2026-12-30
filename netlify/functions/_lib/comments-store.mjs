@@ -64,7 +64,7 @@ export async function getPublicProfiles(ids) {
   if (missing.length) {
     const qqColumn = await qqNumberExpression()
     const db = await getAuthPool().query(
-      `SELECT id, name, email, image, ${qqColumn} AS qq_number
+      `SELECT id, name, email, image, is_owner, ${qqColumn} AS qq_number
          FROM auth_user
         WHERE id = ANY($1::text[])`,
       [missing],
@@ -79,6 +79,7 @@ export async function getPublicProfiles(ids) {
         id: row.id,
         name: String(row.name || '用户').slice(0, 100),
         image,
+        is_owner: !!row.is_owner,
       }
       result[row.id] = value
       if (profileCache.size >= PROFILE_CACHE_MAX) {

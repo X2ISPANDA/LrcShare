@@ -367,6 +367,10 @@ export interface MusicShare {
   approved_at: string | null
   created_at: string
   updated_at: string
+  /** 作者自助删除（垃圾箱）时间：非空 = 前台已下线，后台列表需显式标注 */
+  deleted_at?: string | null
+  /** 软删前的 status（恢复时还原；无值按 approved 处理） */
+  deleted_from_status?: string | null
   /** 关联贡献者（前台列表通过 PostgREST 嵌套带出；含公开联系方式供自荐卡展示图标） */
   contributor?: Pick<Contributor, 'id' | 'name' | 'avatar' | 'tags' | 'public_contact' | 'contact_value'> | null
 }

@@ -406,8 +406,59 @@ export const adminApi = {
     return data
   },
 
-  /** 批量读取当前投稿涉及的 Better Auth 账号展示信息；仅 Supabase 管理员可调用。 */
-  async getSubmissionAccounts(ids: string[]): Promise<Record<string, { name: string; email: string; emailVerified: boolean }>> {
+  /**
+   * 清理 SSR 渲染缓存（deploy/web.mjs 的内存缓存），让公网页面即时反映后台变更。
+   * 走 POST /api/admin/cache-purge（netlify/functions/admin-cache-purge.mjs）：
+   * 服务端校验管理员会话后代持 SSR_PURGE_TOKEN 调本机 /__cache/purge，令牌不进浏览器。
+   * 失败只 console.warn，不打断后台主流程（缓存最迟 TTL=60s 自然过期）。
+   * @param paths 要清的具体缓存 key（路径 + 查询串，如 '/song/xxx'）；不传 = 清空全部
+   */
+  async purgeSsrCache(paths?: string[]): Promise<void> {
+    const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`
+      const res = await fetch(`${base}/api/admin/cache-purge`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ paths: paths || [] }),
+      })
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}))
+        console.warn('[cache-purge] 渲染缓存清理失败：', data.error || `HTTP ${res.status}`)
+      }
+    } catch (e) {
+      console.warn('[cache-purge] 渲染缓存清理请求异常：', e)
+    }
+  },
+
+  /**
+   * 投稿审核落库（发布 / 修改落库 / 删除申请定稿），走 POST /api/admin/submission-publish。
+   * 落库逻辑（建艺术家/专辑/歌曲/歌词版本 + 补偿回滚）统一在服务端
+   * netlify/functions/_lib/submission-publish.mjs，与站长免审直写共用同一份实现。
+   * @returns { status: 'ok' | 'stale'; refs: Record<string, any>; action?: string }
+   */
+  async submissionPublish<T = { status: 'ok' | 'stale'; refs: Record<string, any>; action?: string }>(body: Record<string, unknown>): Promise<T> {
+    const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
+    const { data: { session } } = await supabase.auth.getSession()
+    if (!session?.access_token) throw new Error('管理员登录已失效')
+    const res = await fetch(`${base}/api/admin/submission-publish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify(body),
+    })
+    const payload = await res.json().catch(() => ({}))
+    if (!res.ok || !payload.success) {
+      const error = new Error(payload.error || '审核落库失败') as Error & { status?: number; code?: string }
+      error.status = res.status
+      error.code = payload.code
+      throw error
+    }
+    return payload.data as T
+  },
+
+  /** 批量读取当前投稿涉及的 Better Auth 账号展示信息；仅 Supabase 管理员可调用。 */  async getSubmissionAccounts(ids: string[]): Promise<Record<string, { name: string; email: string; emailVerified: boolean }>> {
     const accountIds = [...new Set(ids.filter(Boolean))]
     if (!accountIds.length) return {}
     const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''

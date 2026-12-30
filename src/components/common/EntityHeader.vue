@@ -75,7 +75,7 @@
   </div>
 
   <!-- 背景位置提示气泡 -->
-  <Teleport to="body">
+  <Teleport v-if="hydrated" to="body">
     <div
       v-if="hint"
       class="fixed bottom-6 left-1/2 -translate-x-1/2 bg-black/70 text-white text-sm px-4 py-2 rounded-lg z-[10000] pointer-events-none backdrop-blur-sm transition-opacity duration-300"
@@ -85,6 +85,8 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { useHydrated } from '@/composables/useHydrated'
+const hydrated = useHydrated()
 import { useEventListener } from '@vueuse/core'
 import { useUiStore } from '@/stores/ui'
 import { heroBgUrl } from '@/lib/imageSource'

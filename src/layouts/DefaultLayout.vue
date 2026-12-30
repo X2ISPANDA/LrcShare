@@ -20,9 +20,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted } from 'vue'
+import { computed, nextTick, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { buildAttribution } from '@/lib/clipboard'
 import { useMusicPlayerStore } from '@/stores/musicPlayer'
 import AppNavbar from '@/components/layout/AppNavbar.vue'
 import AppFooter from '@/components/layout/AppFooter.vue'
@@ -44,26 +43,8 @@ const showComments = computed(() => {
 // 用户中心使用嵌套路由：切换标签必须复用 AccountLayout，否则 KeepAlive 会随外壳一起销毁。
 const viewKey = computed(() => route.path.startsWith('/account/') ? '/account' : route.path)
 
-/** 前台选中文本复制（Ctrl+C / 右键复制）统一追加来源署名；
- *  输入框 / 文本域 / 可编辑区内的复制跳过（避免污染密码、表单内容）；
- *  「全部复制」按钮走 copyText 的 programmatic writeText，不触发 copy 事件，不会重复追加 */
-function onCopy(e: ClipboardEvent) {
-  if (!e.clipboardData) return
-  const sel = window.getSelection()
-  if (!sel) return
-  const text = sel.toString()
-  if (!text) return
-  const node = sel.anchorNode
-  const el = node?.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node?.parentElement
-  if (el && (el.closest('input, textarea') || el.isContentEditable)) return
-  e.clipboardData.setData('text/plain', text + buildAttribution())
-  e.preventDefault()
-}
-
-onMounted(() => document.addEventListener('copy', onCopy))
-onBeforeUnmount(() => {
-  document.removeEventListener('copy', onCopy)
-})
+/** 前台选中文本复制（Ctrl+C / 右键复制）不再追加来源署名，保持复制结果与页面文本一致；
+ *  原先统一追加「本内容来自LrcShare + 链接」的监听已移除。 */
 
 /**
  * 进站（整页加载/刷新）随机一首已通过歌曲自动播放：
@@ -74,6 +55,9 @@ onBeforeUnmount(() => {
  * nextTick：先给卡片墙 SSG 水合数据 hydrate 进 store 的机会，避免重复拉库。
  */
 onMounted(async () => {
+  // 听众偏好（播放模式 / 自动播放开关）必须挂载后再从 localStorage 应用：
+  // 首帧两端都按默认值渲染，水合完成后再覆盖，避免老听众因偏好不同导致水合不匹配。
+  musicPlayer.hydrateFromStorage()
   await nextTick()
   if (!musicPlayer.libraryLoaded) await musicPlayer.loadLibrary()
   if (musicPlayer.autoTried) return

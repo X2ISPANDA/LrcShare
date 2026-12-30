@@ -129,7 +129,7 @@
   </main>
 
   <!-- 赞助二维码弹窗 -->
-  <Teleport to="body">
+  <Teleport v-if="hydrated" to="body">
     <div
       v-if="showReward"
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
@@ -162,6 +162,8 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useHydrated } from '@/composables/useHydrated'
+const hydrated = useHydrated()
 import { useHead } from '@unhead/vue'
 import { api } from '@/lib/api'
 import { useSSGData } from '@/composables/useSSGData'

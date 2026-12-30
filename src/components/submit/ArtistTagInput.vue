@@ -42,7 +42,7 @@
       @saved="onArtistSaved"
     />
     <!-- 搜索下拉：Teleport 到 body + fixed 定位，避免嵌套弹窗（批量审核→填充弹窗）内被裁剪 -->
-    <Teleport to="body">
+    <Teleport v-if="hydrated" to="body">
       <div
         v-if="dropdown.length || (input.trim() && !isExactMatch)"
         class="fixed z-[3000] bg-white border border-gray-200 rounded-lg shadow-lg max-h-60 overflow-y-auto"
@@ -76,6 +76,8 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useHydrated } from '@/composables/useHydrated'
+const hydrated = useHydrated()
 import { ARTIST_TYPE_ICONS } from '@/lib/constants'
 import ArtistInlineForm from '@/components/admin/ArtistInlineForm.vue'
 import type { Artist, ArtistTag } from '@/lib/types'

@@ -2,6 +2,8 @@ export interface CommentPublicProfile {
   id: string
   name: string
   image: string | null
+  /** 站长标记（identity.auth_user.is_owner），前端据此显示「站长」徽标 */
+  is_owner?: boolean
 }
 
 export interface CommentItem {

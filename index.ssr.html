@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- 全局不发 Referrer（B 站图床 hdslb.com 防盗链，缺它 403）；各处 img 不再单独加 referrerpolicy -->
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- favicon 由 App.vue 的 useHead 按图片源开关动态输出（logoUrl，灾备切 OSS 时一并切换） -->
+    <title>LrcShare</title>
+    <script>
+      // 这些路由未参与 SSR 渲染，回退到 SPA 模板时不能先展示首页内容。
+      // 在 body 解析前标记，避免账号页/后台深链接闪现首页。
+      (function () {
+        var path = window.location.pathname
+        var appRoute = /^\/(?:admin(?:\/|$)|account(?:\/|$)|v\/|login(?:\/|$)|register(?:\/|$)|forgot-password(?:\/|$)|reset-password(?:\/|$)|r\/|verify-email(?:\/|$))/.test(path)
+        if (appRoute) document.documentElement.classList.add('route-shell-pending')
+      })()
+    </script>
+    <style>
+      html.route-shell-pending body { background: #f9fafb; }
+      html.route-shell-pending #app { display: none !important; }
+      html.route-shell-pending body::before {
+        content: '正在加载…';
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #9ca3af;
+        font: 14px/1.5 Arial, 'Microsoft YaHei', sans-serif;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- 运行时 SSR 专用客户端模板：由 src/entry-client.ts 水合。
+         index.html 仍归 vite-ssg（入口 src/main.ts），两者互不影响。 -->
+    <div id="app"><!--app-html--></div>
+    <script type="module" src="/src/entry-client.ts"></script>
+  </body>
+</html>

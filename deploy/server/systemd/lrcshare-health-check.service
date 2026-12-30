@@ -1,0 +1,13 @@
+[Unit]
+Description=LrcShare 健康巡检（磁盘/内存/容器/接口/备份/证书）
+Documentation=file:///opt/lrcshare/ops/health-check.sh
+After=docker.service network-online.target
+Wants=docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/lrcshare/ops/health-check.sh
+Nice=10
+IOSchedulingClass=best-effort
+TimeoutStartSec=120

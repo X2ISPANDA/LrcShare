@@ -292,6 +292,8 @@ function openEdit(row: any) {
 /** 表单保存成功后（共用组件下发 payload）刷新列表 */
 function onFormSaved() {
   reloadAll()
+  // 歌曲保存成功 → 清 SSR 渲染缓存，公网页面即时反映（失败只 warn，不阻塞刷新）
+  void adminApi.purgeSsrCache()
 }
 
 /** 删除的歌曲牵涉的艺术家（演唱/作词/作曲/编曲/专辑艺术家）→ 删后重算其 types（清掉失去作品支撑的类型） */
@@ -315,6 +317,8 @@ async function removeOne(row: any) {
     await adminApi.remove('songs', row.id)
     await recomputeArtistTypes(artistIds)
     ElMessage.success('已删除')
+    // 歌曲删除成功 → 清 SSR 渲染缓存（该歌曲/专辑页会 404，不能继续吃缓存）
+    void adminApi.purgeSsrCache()
     await reloadAll()
   } catch (e: any) {
     if (e !== 'cancel') ElMessage.error('删除失败：' + e.message)
@@ -329,6 +333,8 @@ async function batchRemove() {
     await adminApi.removeBatch('songs', selected.value.map(s => s.id))
     await recomputeArtistTypes(artistIds)
     ElMessage.success('批量删除完成')
+    // 批量删除成功 → 清 SSR 渲染缓存
+    void adminApi.purgeSsrCache()
     clearSelection()
     await reloadAll()
   } catch (e: any) {

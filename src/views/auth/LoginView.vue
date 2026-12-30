@@ -114,6 +114,10 @@ import { authClient, authErrorMessage } from '@/lib/authClient'
 import { useUserAuth } from '@/composables/useUserAuth'
 import { safeRedirect } from '@/lib/redirect'
 import PasswordInput from '@/components/auth/PasswordInput.vue'
+import { useHead } from '@unhead/vue'
+
+// 登录页是私有 SPA 路径（不走 SSR），标题只能在挂载后由 unhead 写入
+useHead({ title: '登录 - LrcShare' })
 
 interface SignInTwoFactorData {
   twoFactorRedirect?: boolean

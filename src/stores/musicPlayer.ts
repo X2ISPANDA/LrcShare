@@ -41,6 +41,16 @@ function loadPlayMode(): PlayMode {
   return 'list-loop'
 }
 
+/** 读取自动播放偏好（服务端无 localStorage 时默认开启；读取异常同样回默认） */
+function loadAutoplayPref(): boolean {
+  if (typeof window === 'undefined') return true
+  try {
+    return localStorage.getItem(AUTOPLAY_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+
 /** 队列元素：一条分享行 + 专辑内具体曲目（单曲为 null） */
 export interface QueueItem {
   share: MusicShare
@@ -99,8 +109,14 @@ export const useMusicPlayerStore = defineStore('musicPlayer', {
      * 此时递增该值，由 Dock watch 后 seek(0) 并确保播放，给听众明确的点击反馈。
      */
     replayNonce: 0,
-    /** 播放模式（列表循环默认；localStorage 记忆）。单曲循环=当前项结束重播；随机=播完/手动切歌随机跳另一项 */
-    mode: loadPlayMode() as PlayMode,
+    /** 播放模式（列表循环默认；localStorage 记忆，挂载后由 hydrateFromStorage 覆盖）。单曲循环=当前项结束重播；随机=播完/手动切歌随机跳另一项 */
+    mode: 'list-loop' as PlayMode,
+    /**
+     * 进站自动播放偏好（默认开启；挂载后由 hydrateFromStorage 按 localStorage 覆盖）。
+     * 放 state 而不是直接读 localStorage，是为了让首帧在服务端/客户端都用默认值渲染，
+     * 水合完成后再应用听众偏好——否则老听众会因偏好不同而水合不匹配。
+     */
+    autoplayEnabled: true,
   }),
 
   getters: {
@@ -314,16 +330,23 @@ export const useMusicPlayerStore = defineStore('musicPlayer', {
       this.visible = false
     },
 
-    /** 进站自动播放偏好（localStorage；默认开启，客户端调用） */
+    /**
+     * 从 localStorage 恢复听众偏好（播放模式 + 自动播放开关）。
+     * 由外壳组件在 onMounted 阶段调用：首帧两端都按默认值渲染，挂载后再应用，
+     * 既保留「记住上次选择」的业务行为，又不会造成 SSR 水合不匹配。
+     */
+    hydrateFromStorage() {
+      this.mode = loadPlayMode()
+      this.autoplayEnabled = loadAutoplayPref()
+    },
+
+    /** 进站自动播放偏好（默认开启，挂载后由 hydrateFromStorage 同步） */
     isAutoplayEnabled(): boolean {
-      try {
-        return localStorage.getItem(AUTOPLAY_KEY) !== 'off'
-      } catch {
-        return true
-      }
+      return this.autoplayEnabled
     },
 
     setAutoplayEnabled(on: boolean) {
+      this.autoplayEnabled = on
       try {
         localStorage.setItem(AUTOPLAY_KEY, on ? 'on' : 'off')
       } catch {

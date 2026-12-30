@@ -217,6 +217,9 @@
         </div>
       </section>
 
+      <!-- 系统状态：页面底部整块监控面板（服务可用性 + 主机指标），关于页不再重复展示 -->
+      <SystemStatus />
+
       <!-- 站长逼逼 + 随机推荐：保持两栏对称等高；推荐卡内部用 flex 纵向分配，
            理由区自动填满、按钮沉底，理由字少时不留下垂空白，字多时限高渐隐 -->
       <section class="grid grid-cols-1 lg:grid-cols-2 gap-8">
@@ -434,6 +437,7 @@ import { useUiStore } from '@/stores/ui'
 import { useMusicPlayerStore } from '@/stores/musicPlayer'
 import { getMusicPlatform } from '@/lib/musicPlatforms'
 import AppIcon from '@/components/common/AppIcon.vue'
+import SystemStatus from '@/components/SystemStatus.vue'
 import ContactIcons from '@/components/contributor/ContactIcons.vue'
 import type { Album, Article, Artist, ArtistWithCount, Contributor, MusicShare, SongWithNames } from '@/lib/types'
 
@@ -594,7 +598,9 @@ watch(pinnedShares, list => {
 onUnmounted(stopPinTimer)
 
 function formatDate(d: string | null | undefined): string {
-  return d ? new Date(d).toLocaleDateString('zh-CN') : ''
+  // 固定北京时间：服务端（UTC）与浏览器本地时区不同，不指定时区会导致
+  // 同一条数据两端算出不同日期——既触发水合文本不匹配，也让各地读者看到不同日期
+  return d ? new Date(d).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' }) : ''
 }
 
 // ============ Hero 艺术字（字符飞入动画参数迁移自 v2） ============

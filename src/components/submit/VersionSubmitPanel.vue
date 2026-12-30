@@ -40,7 +40,7 @@
           ，其中你已贡献 {{ existingByContributor.length }} 个
         </template>
       </div>
-      <div v-if="dupFormat" class="text-red-500">
+      <div v-if="dupFormat && !isEditing" class="text-red-500">
         你已投过该歌曲的{{ dupFormat === 'ttml' ? ' TTML ' : '逐字 LRC ' }}版本，请勿重复投稿（如需修订请联系站长）
       </div>
     </div>
@@ -65,13 +65,13 @@
     </div>
 
     <el-button type="primary" class="w-full" :loading="submitting" @click="handleSubmit">
-      提交补充版本（进入审核队列）
+      {{ isEditing ? '保存修改（重新进入审核队列）' : '提交补充版本（进入审核队列）' }}
     </el-button>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from '@/lib/api'
@@ -101,10 +101,16 @@ import {
 const props = defineProps<{
   /** 固定目标歌曲（歌曲主页弹框传入）；不传则组件内搜索选歌（投稿页补充模式） */
   song?: { id: string; title: string } | null
+  /** 编辑模式：待审核/被拒绝的补充版本投稿 id（存在时提交走 edit-draft，跳过本地查重拦截） */
+  editSubmissionId?: string | null
+  /** 编辑模式回填的歌词原文（TTML 原文或落库的合成 LRC） */
+  initialLyrics?: string | null
 }>()
 const emit = defineEmits<{ submitted: [] }>()
 
 const fixedSong = computed(() => props.song || null)
+/** 编辑既有投稿：目标歌曲固定、提交走 edit-draft */
+const isEditing = computed(() => !!props.editSubmissionId)
 
 // ============ 目标歌曲（非固定时远程搜索） ============
 const pickedSongKey = ref('')
@@ -156,7 +162,13 @@ function requireAccount(): { id: string; name: string; email: string } | null {
 }
 
 // ============ 歌词输入 ============
-const lyrics = ref('')
+// 编辑模式下由投稿页回填原文（TTML 原文优先，其次落库的合成 LRC）
+const lyrics = ref(props.initialLyrics || '')
+watch(() => props.initialLyrics, (val) => {
+  if (!isEditing.value) return
+  lyrics.value = val || ''
+  if (lyrics.value.trim() && !isTtml.value) parseLyrics(true)
+})
 // 含音译标记：勾选后 LRC 同戳组末行按音译拆分（2 行组也生效）；TTML 不涉及
 const hasRoman = ref(false)
 /** 本次粘贴是否为词级（enhanced/verbatim）LRC：由拆分结果判定，仅用于格式提示文案 */
@@ -193,6 +205,8 @@ watch(lyrics, (val) => {
 })
 // 「含音译」勾选切换：已有粘贴内容时按新规则静默重拆
 watch(hasRoman, () => { if (lyrics.value.trim() && !isTtml.value) parseLyrics(true) })
+// 编辑模式：进入即按回填原文拆分一次（watch 不触发初始值）
+onMounted(() => { if (lyrics.value.trim() && !isTtml.value) parseLyrics(true) })
 
 // ============ 已有版本 + 同人同格式查重 ============
 const existingVersions = ref<Awaited<ReturnType<typeof loadLyricVersionMetas>>>([])
@@ -227,7 +241,8 @@ async function handleSubmit() {
   if (!account) return
   const raw = lyrics.value.trim()
   if (!raw) { ElMessage.warning('请粘贴歌词内容（TTML 或逐字 LRC）'); return }
-  if (dupFormat.value) { ElMessage.error('你已投过该歌曲的同格式版本，请勿重复投稿'); return }
+  // 编辑既有投稿是修订而非重复投稿：本地「同格式已投过」拦截不适用（审核端仍会查重）
+  if (dupFormat.value && !isEditing.value) { ElMessage.error('你已投过该歌曲的同格式版本，请勿重复投稿'); return }
 
   // 解析歌词：TTML 截留原文 + 降级 LRC；LRC 自动拆分多语言版本
   let ttmlText: string | undefined
@@ -257,53 +272,83 @@ async function handleSubmit() {
 
   submitting.value = true
   try {
-    // 复制查重：前 3 句原文行开始时间戳毫秒级比对（手打轴不可能撞车）；请求异常放行由审核端兜底
-    try {
-      const [metas, dbRows] = await Promise.all([
-        loadLyricVersionMetas(targetSong.value.id, true),
-        loadLyricLines(targetSong.value.id),
-      ])
-      const metaIds = new Set(metas.map(m => m.id))
-      // 行表按版本容器分桶（不属于任何已发布容器的归入 '' 兜底桶）
-      const buckets = new Map<string, LyricLineRow[]>()
-      for (const r of dbRows) {
-        const vid = r.version_id && metaIds.has(r.version_id) ? r.version_id : ''
-        if (!buckets.has(vid)) buckets.set(vid, [])
-        buckets.get(vid)!.push(r)
+    // 编辑既有投稿：跳过本地复制查重（那条「疑似照抄」命中往往就是自己要改的这条）
+    if (!isEditing.value) {
+      // 复制查重：前 3 句原文行开始时间戳毫秒级比对（手打轴不可能撞车）；请求异常放行由审核端兜底
+      try {
+        const [metas, dbRows] = await Promise.all([
+          loadLyricVersionMetas(targetSong.value.id, true),
+          loadLyricLines(targetSong.value.id),
+        ])
+        const metaIds = new Set(metas.map(m => m.id))
+        // 行表按版本容器分桶（不属于任何已发布容器的归入 '' 兜底桶）
+        const buckets = new Map<string, LyricLineRow[]>()
+        for (const r of dbRows) {
+          const vid = r.version_id && metaIds.has(r.version_id) ? r.version_id : ''
+          if (!buckets.has(vid)) buckets.set(vid, [])
+          buckets.get(vid)!.push(r)
+        }
+        const existing: ExistingLyricVersion[] = []
+        for (const [vid, rows] of buckets) {
+          const groups = groupVersions(rows)
+          if (!groups.some(g => g.kind === 'original' && g.rows.some(r => r.time_ms != null))) continue
+          const meta = vid ? metas.find(m => m.id === vid) : null
+          const fmtLabel = meta?.format === 'enhanced' ? '逐字 LRC' : 'LRC'
+          existing.push({
+            label: meta?.contributor_name ? `${meta.contributor_name} 的${fmtLabel}版本` : `官方${fmtLabel}版本`,
+            groups,
+          })
+        }
+        // TTML 版本：解析原文行成单个原文组参与比对（跨格式抓「TTML 转 LRC 照抄」）
+        for (const m of metas) {
+          if (m.format !== 'ttml' || !m.ttml_text) continue
+          const trows = parseTtmlToRows(m.ttml_text)
+          if (!trows.some(r => r.time_ms != null)) continue
+          existing.push({
+            label: m.contributor_name ? `${m.contributor_name} 的 TTML 版本` : 'TTML 版本',
+            groups: [{ lang: 'und', kind: 'original', rows: trows }],
+          })
+        }
+        const hit = detectTimestampDuplicate(parsedGroups, existing)
+        if (hit && !hit.hasTranslationDelta) {
+          ElMessage({
+            type: 'error',
+            duration: 8000,
+            showClose: true,
+            message: `歌词前几句的时间轴与已有的「${hit.label}」完全一致，疑似照抄该版本投稿，请自行制作歌词时间轴；如仅提交更好的翻译，请连原文带译文一起粘贴`,
+          })
+          return
+        }
+      } catch (e) {
+        console.warn('[version-submit] 复制查重失败，放行由审核端兜底：', e)
       }
-      const existing: ExistingLyricVersion[] = []
-      for (const [vid, rows] of buckets) {
-        const groups = groupVersions(rows)
-        if (!groups.some(g => g.kind === 'original' && g.rows.some(r => r.time_ms != null))) continue
-        const meta = vid ? metas.find(m => m.id === vid) : null
-        const fmtLabel = meta?.format === 'enhanced' ? '逐字 LRC' : 'LRC'
-        existing.push({
-          label: meta?.contributor_name ? `${meta.contributor_name} 的${fmtLabel}版本` : `官方${fmtLabel}版本`,
-          groups,
-        })
-      }
-      // TTML 版本：解析原文行成单个原文组参与比对（跨格式抓「TTML 转 LRC 照抄」）
-      for (const m of metas) {
-        if (m.format !== 'ttml' || !m.ttml_text) continue
-        const trows = parseTtmlToRows(m.ttml_text)
-        if (!trows.some(r => r.time_ms != null)) continue
-        existing.push({
-          label: m.contributor_name ? `${m.contributor_name} 的 TTML 版本` : 'TTML 版本',
-          groups: [{ lang: 'und', kind: 'original', rows: trows }],
-        })
-      }
-      const hit = detectTimestampDuplicate(parsedGroups, existing)
-      if (hit && !hit.hasTranslationDelta) {
-        ElMessage({
-          type: 'error',
-          duration: 8000,
-          showClose: true,
-          message: `歌词前几句的时间轴与已有的「${hit.label}」完全一致，疑似照抄该版本投稿，请自行制作歌词时间轴；如仅提交更好的翻译，请连原文带译文一起粘贴`,
-        })
-        return
-      }
-    } catch (e) {
-      console.warn('[version-submit] 复制查重失败，放行由审核端兜底：', e)
+    }
+
+    const payload = {
+      type: 'song_version',
+      title: targetSong.value.title,
+      song_id: targetSong.value.id,
+      song_title: targetSong.value.title,
+      artists: [],
+      album_artists: [],
+      lyricist_arr: [],
+      composer_arr: [],
+      lrc_text: lrcText,
+      ttml_text: ttmlText,
+      versions,
+    }
+
+    // 编辑既有补充版本投稿：走 edit-draft（被拒绝的会回到待审核队列）
+    if (isEditing.value) {
+      await api.updateSubmissionDraft(String(props.editSubmissionId), {
+        submitter_name: account.name,
+        contact_value: { email: account.email },
+        contributor_id: null,
+        song_data: payload,
+      })
+      ElMessage.success('修改已保存，重新进入审核队列')
+      emit('submitted')
+      return
     }
 
     await api.submitSubmissionV2({
@@ -311,19 +356,7 @@ async function handleSubmit() {
       // 账号邮箱作通知快照；归属由发布链按 submitter_account_id 兜底（账号即作者）
       contact_value: { email: account.email },
       contributor_id: null,
-      song_data: {
-        type: 'song_version',
-        title: targetSong.value.title,
-        song_id: targetSong.value.id,
-        song_title: targetSong.value.title,
-        artists: [],
-        album_artists: [],
-        lyricist_arr: [],
-        composer_arr: [],
-        lrc_text: lrcText,
-        ttml_text: ttmlText,
-        versions,
-      },
+      song_data: payload,
     })
     ElMessage.success('补充版本已提交，进入审核队列')
     // 重置歌词（目标歌曲保留，身份跟随账号，同人连投常用）

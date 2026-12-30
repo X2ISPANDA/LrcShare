@@ -14,7 +14,7 @@
     </template>
 
     <!-- 联系方式操作弹窗（邮箱：复制 + 写邮件；微信等：仅复制） -->
-    <Teleport to="body">
+    <Teleport v-if="hydrated" to="body">
       <Transition name="copy-fade">
         <div
           v-if="copyModal"
@@ -53,6 +53,8 @@
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from 'vue'
+import { useHydrated } from '@/composables/useHydrated'
+const hydrated = useHydrated()
 import AppIcon from '@/components/common/AppIcon.vue'
 import { contactLabel } from '@/lib/constants'
 import { copyText } from '@/lib/clipboard'
@@ -111,7 +113,7 @@ function openCopy(link: { key: string; label: string; value: string }) {
 
 async function doCopy() {
   if (!copyModal.value) return
-  await copyText(copyModal.value.value, { attribution: true })
+  await copyText(copyModal.value.value)
   copied.value = true
   clearTimeout(copyTimer)
   copyTimer = setTimeout(() => {

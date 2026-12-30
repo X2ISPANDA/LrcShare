@@ -97,6 +97,11 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 17321,
       strictPort: true,
+      // 本地联调：前端统一用相对路径调 /api，由 vite 代理到本地函数服务（deploy/server.mjs :3000）。
+      // 生产是同源部署（nginx /api → lrcshare-api），不需要 CORS；本地跨域直连 3000 会被浏览器拦。
+      proxy: {
+        '/api': { target: 'http://127.0.0.1:3000', changeOrigin: false },
+      },
     },
     preview: {
       port: 17321,

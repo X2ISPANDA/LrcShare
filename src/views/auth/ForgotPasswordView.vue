@@ -19,6 +19,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { authClient, authErrorMessage } from '@/lib/authClient'
+import { useHead } from '@unhead/vue'
+
+// 找回密码页是私有 SPA 路径（不走 SSR），标题只能在挂载后由 unhead 写入
+useHead({ title: '找回密码 - LrcShare' })
 
 const email = ref('')
 const loading = ref(false)

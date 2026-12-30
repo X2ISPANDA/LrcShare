@@ -36,7 +36,7 @@
           <p class="text-sm text-green-700 mt-2 leading-6">
             {{ autoLoginError || '正在自动登录并进入个人资料页…' }}
           </p>
-          <RouterLink to="/login" class="inline-flex mt-4 px-5 py-2.5 rounded-lg bg-pink-600 text-white font-medium">
+          <RouterLink :to="{ name: 'login', query: { redirect: '/account/profile' } }" class="inline-flex mt-4 px-5 py-2.5 rounded-lg bg-pink-600 text-white font-medium">
             前往登录
           </RouterLink>
         </div>
@@ -147,6 +147,10 @@ import { useUserAuth } from '@/composables/useUserAuth'
 import PasswordInput from '@/components/auth/PasswordInput.vue'
 import { newPasswordError } from '@/lib/passwordPolicy'
 import { nicknameError, NICKNAME_HINT } from '@/lib/nicknamePolicy'
+import { useHead } from '@unhead/vue'
+
+// 邀请激活页是私有 SPA 路径（不走 SSR），标题只能在挂载后由 unhead 写入
+useHead({ title: '激活贡献者账号 - LrcShare' })
 
 const route = useRoute()
 const router = useRouter()

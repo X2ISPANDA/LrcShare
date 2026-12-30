@@ -19,7 +19,7 @@
  * - YouTube 合辑 / SoundCloud sets：播放器内部连播，trackchange 仅同步队列高亮，
  *   整张结束才 ended → next 到下一条分享。
  */
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { getMusicPlatform } from '@/lib/musicPlatforms'
 import { useMusicPlayerStore } from '@/stores/musicPlayer'
 import { fetchMusicLyric, findActiveLineIndex } from '@/lib/musicLyric'
@@ -60,27 +60,34 @@ const progress = ref<PlayerProgress>({ position: 0, duration: 0 })
 const liveMeta = ref<PlayerTrackMeta | null>(null)
 /** 进度条拖拽中的内部值（null=未拖拽，跟随上报进度） */
 const seeking = ref<number | null>(null)
-const autoplayPref = ref(player.isAutoplayEnabled())
+const autoplayPref = computed(() => player.autoplayEnabled)
 
 /* ---- 音量（持久化；SoundCloud Widget 无音量接口，其 adapter 不提供 setVolume） ---- */
 const VOLUME_KEY = 'lrcshare_music_volume'
 /** 音量 0~1，默认满格；静音时记录 0 但保留恢复值 */
 const volume = ref(1)
 const muted = ref(false)
-try {
-  // 注意：未调过音量时 getItem 返回 null，Number(null)===0 会误判为静音，
-  // 必须先判 null——只有用户真实存过音量（含手动拖到 0）才恢复
-  const raw = localStorage.getItem(VOLUME_KEY)
-  if (raw !== null) {
-    const saved = Number(raw)
-    if (Number.isFinite(saved) && saved >= 0 && saved <= 1) {
-      volume.value = saved
-      muted.value = saved === 0
+/**
+ * 恢复上次音量：必须等挂载后再读 localStorage。
+ * 首帧两端都按默认满格渲染，否则存过音量/静音的听众会与服务端 HTML 不一致，
+ * 水合时报 "Hydration completed but contains mismatches"（静音图标还是结构性差异）。
+ */
+onMounted(() => {
+  try {
+    // 注意：未调过音量时 getItem 返回 null，Number(null)===0 会误判为静音，
+    // 必须先判 null——只有用户真实存过音量（含手动拖到 0）才恢复
+    const raw = localStorage.getItem(VOLUME_KEY)
+    if (raw !== null) {
+      const saved = Number(raw)
+      if (Number.isFinite(saved) && saved >= 0 && saved <= 1) {
+        volume.value = saved
+        muted.value = saved === 0
+      }
     }
+  } catch {
+    /* localStorage 不可用时保持默认 */
   }
-} catch {
-  /* localStorage 不可用时保持默认 */
-}
+})
 /** 当前 adapter 是否支持音量控制（SC 整个音量组隐藏） */
 const hasVolume = computed(() => typeof controls.value?.setVolume === 'function')
 
@@ -367,9 +374,7 @@ watch(
 )
 
 function toggleAutoplayPref() {
-  const next = !autoplayPref.value
-  autoplayPref.value = next
-  player.setAutoplayEnabled(next)
+  player.setAutoplayEnabled(!player.autoplayEnabled)
 }
 
 /**

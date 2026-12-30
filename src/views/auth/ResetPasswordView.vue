@@ -28,6 +28,10 @@ import { useUserAuth } from '@/composables/useUserAuth'
 import { userFetch } from '@/lib/userApi'
 import PasswordInput from '@/components/auth/PasswordInput.vue'
 import { newPasswordError } from '@/lib/passwordPolicy'
+import { useHead } from '@unhead/vue'
+
+// 重置密码页是私有 SPA 路径（不走 SSR），标题只能在挂载后由 unhead 写入
+useHead({ title: '设置新密码 - LrcShare' })
 
 const route = useRoute()
 const { logout } = useUserAuth()

@@ -6,6 +6,11 @@ import App from './App.vue'
 import routes, { setupAdminGuard } from './router'
 import { bootstrapImageSource } from './lib/imageSource'
 import './styles/main.css'
+// Element Plus 以 JS API 调用的服务（ElMessage / ElMessageBox / v-loading）不会被
+// unplugin-vue-components 自动注入样式，必须在此全局引入，否则弹窗与提示是裸文字。
+import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/message-box/style/css'
+import 'element-plus/es/components/loading/style/css'
 
 // vite-ssg 入口：导出 createApp（而非直接 mount），构建时预渲染前台页面。
 // 动态路由（/song/:id 等）的实体清单由 vite.config.ts 的 ssgOptions.includedRoutes

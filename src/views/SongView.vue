@@ -377,8 +377,11 @@
 
   <RewardModal v-model="showReward" />
 
-  <!-- 补充歌词版本弹框（投稿进审核队列，通过后只写版本不建歌） -->
+  <!-- 补充歌词版本弹框（投稿进审核队列，通过后只写版本不建歌）。
+       挂载后再渲染：el-dialog 内部 Teleport 在 SSR 只留空占位注释，
+       首帧不渲染可让两端结构一致；弹框默认关闭，交互与定位（append-to-body）不变 -->
   <el-dialog
+    v-if="hydrated"
     v-model="versionDialogOpen"
     title="为这首歌补充歌词版本"
     width="640px"
@@ -429,6 +432,7 @@ import {
   type TtmlStructure,
 } from '@/lib/lyricLines'
 import RewardModal from '@/components/common/RewardModal.vue'
+import { useHydrated } from '@/composables/useHydrated'
 import RichContentView from '@/components/common/RichContentView.vue'
 import CreditLinks from '@/components/song/CreditLinks.vue'
 import VersionSubmitPanel from '@/components/submit/VersionSubmitPanel.vue'
@@ -437,6 +441,7 @@ import { escapeHtml } from '@/lib/highlight'
 import { useUserAuth } from '@/composables/useUserAuth'
 
 const route = useRoute()
+const hydrated = useHydrated()
 const router = useRouter()
 const songId = route.params.id as string
 
@@ -1153,7 +1158,7 @@ const songCredit = computed(() =>
 
 function copyCurrentLrc() {
   if (!lrcText.value) return
-  copyText(lrcText.value, { attribution: true }).then(() => ElMessage.success('歌词已复制到剪贴板！'))
+  copyText(lrcText.value).then(() => ElMessage.success('歌词已复制到剪贴板！'))
 }
 
 /** 文本歌词复制：与当前显示同源——lyrics_text 原文 / TTML 结构化筛选结果 / LRC 行表结构化筛选结果 / LRC 提取纯文本 */
@@ -1166,14 +1171,14 @@ function copyCurrentText() {
   else if (textLrcStructured.value) text = textLrcPlainText.value
   else text = textLyricsSource.value
   if (!text) return
-  copyText(text, { attribution: true }).then(() => ElMessage.success('歌词已复制到剪贴板！'))
+  copyText(text).then(() => ElMessage.success('歌词已复制到剪贴板！'))
 }
 
 /** TTML 视图悬浮复制：当前选中版本的 TTML 原文 */
 function copyCurrentTtml() {
   const t = selectedTtml.value?.ttml_text
   if (!t) return
-  copyText(t, { attribution: true }).then(() => ElMessage.success('TTML 已复制到剪贴板！'))
+  copyText(t).then(() => ElMessage.success('TTML 已复制到剪贴板！'))
 }
 
 // ============ 操作 ============

@@ -754,3 +754,442 @@ E2E 清单结果：
 - **验证**：`npm run type-check` 退出码 0；`npm run build -- --mode v4` 预渲染 779 歌曲 / 469 艺术家 / 353 专辑 / **43 贡献者** / 4 文章；本地 `vite preview` 浏览器实测——名单页 42 张卡（1 位纯「歌曲分享」账号按既有展示位规则过滤）、贡献者详情页作品列表正常、歌曲分享卡显示分享者昵称、歌曲页「歌词贡献」作者可点击、控制台零 error，REST/RPC 全部 200。
 - **未完成（待部署 v4 后验证）**：`profile-update` / `profile-clear` / `contact-emails` 与 `invite-create` 新入参属于 Netlify 函数，本地预览无法调用；需部署 v4 后跑一次审核通过/资料更新/邀请生成回归。`db/schema.sql` 仍是旧快照（含 `contributors` 与四表外键），待归档观察期结束后重新导出。
 
+### 2026-12-30 · 运行时 SSR 客户端改为「清空后重渲染」（放弃水合）
+
+> **已被下一节「恢复水合」取代**，保留本小节用于追溯当时的判断与取舍。
+
+- **问题**：运行时 SSR（`deploy/web.mjs` + `entry-server.ts` + `entry-client.ts`）下，服务端首屏 HTML 与客户端首帧结构不一致——站内多个组件在 `setup` 阶段直接读浏览器专有状态（`localStorage` 的播放器音量/播放模式、会话态等），生产构建走 hydration 时遇到结构不一致会「补插新节点但保留旧 DOM」，用户看到整页内容出现两份（顶部导航、卡片、歌词区各两次），控制台报 `Hydration completed but contains mismatches`。
+- **决定（取舍）**：**SSR 只负责首屏与爬虫，客户端不做水合**。[`src/entry-client.ts`](./src/entry-client.ts) 在 `router.isReady()` 之后、`app.mount()` 之前清空 `#app`，并用 `createApp`（而非 `createSSRApp`）整页重渲染；不再保留 `createSSRApp`，避免「既想水合又清空」的两面派写法。
+- **代价**：放弃 DOM 复用，首屏会重绘一帧；清空发生在 `await` 之后（图片源引导、`router.isReady`），因此重绘前用户仍能看到 SSR 首屏，无白屏空档。
+- **保留**：`window.__INITIAL_STATE__` 仍由 [`deploy/web.mjs`](./deploy/web.mjs) 注入（`<` 转义为 `\u003c`）并在客户端读回，页面不会在水合点重复请求；私有路径（`/admin`、`/account`、认证页）仍只下发空 `#app` 的 SPA 模板。
+- **验证（服务器 127.0.0.1:3100）**：`/song/7c5e9220-af11-4b92-970b-9e55fe89d425` 首次 200 / 3.23s、二次 200 / 0.005s（缓存命中），`<title>广场 - Carsick Cars - LrcShare</title>`，SSR HTML 内 `min-h-screen` 与 module 脚本各 1 个；浏览器实测 `/song/<id>`、`/songs` 均 `#app` 只有 1 个布局根、`__vue_app__` 已挂载、console 无 error/warn。
+- **后续（若要恢复水合）**：需先逐个消除 `setup` 阶段的浏览器专有状态读取（[`stores/musicPlayer.ts`](./src/stores/musicPlayer.ts)、[`MusicPlayerDock.vue`](./src/components/music/player/MusicPlayerDock.vue) 的 `localStorage` 初值等），并在诊断构建里打开 `__VUE_PROD_HYDRATION_MISMATCH_DETAILS__` 逐条核对后再改回 `createSSRApp`。
+
+### 2026-12-30（续）· 恢复水合：外壳浏览器态改为挂载后应用
+
+上一节的「清空后重渲染」已撤销，客户端改回 `createSSRApp` + 水合（`src/entry-client.ts` 不再清空 `#app`）。
+
+- **外壳浏览器态后置**：`musicPlayer.mode` 与新增的 `autoplayEnabled` 首帧都用默认值（列表循环 / 开启），由 `hydrateFromStorage()` 在 `DefaultLayout` 的 `onMounted` 里按 `localStorage` 覆盖；`MusicPlayerDock` 的音量与静音、以及自动播放开关的显示，同样改成 `onMounted` 后读取（`autoplayPref` 改为 store 的 computed）。首帧两端结构一致，偏好仍被记住、只是生效时机挪到挂载后。
+- **日期时区**：`HomeView.formatDate` 固定 `timeZone: 'Asia/Shanghai'`。服务端在 UTC 渲染、浏览器在本地时区，原先同一条数据两端会算成不同日期（`2023/2/28` vs `2023/3/1`），既是水合文本不匹配、也让各地读者看到不同日期。
+- **Teleport**：Vue SSR 把 `<Teleport to="body">` 的内容收进 `ctx.teleports` 不进 html，`entry-server` 现返回 `teleports`，`deploy/web.mjs` 注入到 `#app` 之后。不注入时水合会报 `expected on client: [symbol undefined]`。
+- **验证（服务器 127.0.0.1:3100 + Chrome DevTools 经 SSH 隧道）**：老听众偏好（模式=随机、音量=0.3、自动播放=off）下 `/`、`/songs`、`/song/7c5e9220…` 均无重复渲染（`#app` 内布局根、header、h1 各 1 个），挂载后 store 读到 `mode=shuffle`、`autoplayEnabled=false`；干净 Profile 结果相同。
+- **已清零（同日续修）**：残留告警来自「Element Plus 的 Teleport / 组件内 Teleport 在 SSR 留下空占位」。修法：新增 `src/composables/useHydrated.ts`，把 `AppNavbar`、`SearchOverlay`、`ImgPreview`、`EntityHeader`、`ContactIcons`、`RewardModal`、`SupportView`、`ArtistTagInput` 里的 `<Teleport>` 以及 `SongView` 的 `<el-dialog append-to-body>` 统一改为 `v-if="hydrated"`（挂载后再渲染，浮层定位/层级不变）。实测 `/`、`/songs`、`/artists`、`/song/7c5e9220…`、`/post/v3` 在老听众偏好与干净 Profile 下控制台均无任何 Hydration 消息；`/song` 首个 200 0.108s、二次 200 0.002s（缓存命中），`/post/v3` 首个 0.115s、二次 0.002s。
+  另：`deploy/web.mjs` 的 `injectTeleports` 注入点回到 `</body>` 前（贴 `#app` 之后会让锚点顺序全乱，实测 16 条告警）。
+
+### 2026-12-30（续 2）· 正式切流：公开页面改运行时 SSR，私有路径留 SPA 壳
+
+- **nginx**（`/etc/nginx/sites-available/lrcshare`，备份 `/var/backups/lrcshare/nginx-before-ssr-*.conf`）：`location /` → `proxy_pass 127.0.0.1:3100`，带 `proxy_intercept_errors` + `error_page 502 503 504 = @static_site`（Node 停机回退旧静态产物，实测停机后首页仍 200/91908 字节）；`/assets/` 先命中旧静态、未命中回落 3100；私有路径正则（`/admin`、`/account`、`/login` 等）与 `/v/`、`/r/` 走静态 SPA 壳；`/docs/` 保持静态。
+- **私有路径兜底修正**：`try_files` 末尾 `/spa.html` 是内部重定向 URI（不检查文件是否存在），会重新落回 `location /` 被当普通路由 SSR 成 404 整页 → 由 `deploy/web.mjs` 对 `/spa.html`、`/404.html` 直接返回 SPA 壳；`dist/client/index.ssr.html` 同步拷贝为 `/srv/lrcshare/prod/spa.html`。
+- **客户端挂载方式分流**：`entry-client.ts` 按 `#app` 是否已有服务端 HTML 决定 `createSSRApp`（公开页水合）还是 `createApp`（私有页空壳直接挂载）。
+- **后台守卫**：`router/index.ts` 的 admin guard 从 `getSession()` 改为 `getUser()`（真正校验令牌）；`entry-client.ts` 把 `setupAdminGuard(router)` 提前到 `app.use(router)` 之前——`router.install` 会立刻发起首次导航，晚注册会让「直接打开 `/admin/*`」的这次导航完全绕过守卫。实测无会话直开 `/admin/songs` 落到 `/admin/login?redirect=/admin/songs`，`permission denied for table song_secrets` 提示消失。
+- **标题**：7 个认证视图（登录/注册/找回/重置/邮箱验证/验证短链/邀请激活）补 `useHead`；`/login`、`/register`、`/admin/songs` 标题实测正确。
+- **性能口径**：公网 1–3s 的耗时来自客户端到 Cloudflare 的链路——同一时刻静态 `/favicon.ico`、`/docs/*` 同量级；服务端 SSR 命中缓存 2–12ms，冷渲染 0.1–0.25s。
+
+### 2026-12-30（续 3）· SSR 缓存与失效闭环（§3.4 / §3.6）
+
+- **安全封口**：切流后 `POST /__cache/purge` 曾随 `location /` 暴露到公网（实测 200）。nginx 加 `location = /__cache/purge { return 404; }`；`deploy/web.mjs` 增加 `x-purge-token` 校验（`SSR_PURGE_TOKEN`，未配置一律 403，fail-closed）。令牌放 `/etc/lrcshare/ssr.env`（root 600）+ drop-in `EnvironmentFile`，同一令牌写入 `/etc/lrcshare/api.env`。实测：内网带令牌 200 / 不带或错误 403 / GET 405 / 公网 404。
+- **主动失效**：内存缓存 TTL 300s → **60s**（`SSR_CACHE_TTL` 可调）。新增 `netlify/functions/admin-cache-purge.mjs`（沿用 mailer 的 `assertAdmin`，校验管理员 JWT 后带令牌转 3100），`deploy/server.mjs` 与 `netlify.toml` 注册 `/api/admin/cache-purge`；`src/lib/adminApi.ts` 增 `purgeSsrCache(paths?)`（fire-and-forget，失败只 `console.warn`），后台四处写入成功后调用：投稿审核通过（`SubmissionsView`）、歌曲保存/单删/批删（`SongsView`）、歌曲分享审核（`MusicSharesView`）、文章保存（`ArticlesView`）。
+- **CF 边缘缓存有意不开**：无 CF API Token 无法主动 purge，开了会让删除不能即时下线；HTML 维持 `no-cache`，边缘缓存留到有 purge 能力时再评估。
+- **真实变更验证（service key，已完整还原）**：`7c5e9220…`「广场」改 title → purge → 公网 `<title>` 立即变；`is_hidden=true` → purge → 歌词探针由 3 变 0、页面转解锁占位（隐藏歌不 404，`SongView` 口径）；还原后逐字段比对 21 列全一致、`[CacheTest]` 0 次。
+- **未覆盖**：真实管理员 JWT 经 `/api/admin/cache-purge` 的链路（GoTrue `admin/generate_link` 报 `one_time_tokens.expires_at` 不存在，属既有库结构漂移，未改库），已用桩身份服务验证转发/失败分支；后台「拒绝/撤回/删除文章」等写入口未挂清理，靠 60s TTL 兜底。
+
+### 2026-12-30（续 4）· 修复 GoTrue `one_time_tokens` 缺列（生成链接 500）
+
+- **现象**：`POST /auth/v1/admin/generate_link` 返回 500，日志 `column "expires_at" of relation "one_time_tokens" does not exist (SQLSTATE 42703)`；连带影响找回密码、邮箱确认/换绑、OTP 类邮件链接。账号密码登录与 JWT 校验不受影响。
+- **根因**：生产 auth 实例 `lrcshare-restore-gotrue`（`supabase/gotrue:v2.198.0`，:9998）连库 `lrcshare_restore_p3`。该库 `auth.schema_migrations` 有 **90 条**（比镜像自带 77 条还多），但真实结构落后——登记表被批量写入过，不是真实迁移执行结果；GoTrue 只在启动时按登记表跑迁移，故缺列永不补。
+- **修复**：`pg_dump -n auth` 备份到 `/var/backups/lrcshare/auth_p3_before_fix_20261230T070141Z.sql`（修后另存 `auth_p3_after_fix.sql`），按镜像内官方 DDL 原文补 `expires_at timestamptz`、`link_token_hash text` 与 `one_time_tokens_link_token_hash_hash_idx`（均 `if not exists`，幂等）。实测 `generate_link` 由 500 → **200**，`one_time_tokens` 落库 1 行。
+- **漂移审计（scratch 库跑满 77 条迁移后逐对象 diff）**：核心鉴权链路无缺口。剩余缺口全在未启用的可选功能——P1 `factor_type` 缺 `recovery_code` 枚举值 + `mfa_recovery_code_sets/codes` 两表（当前 `mfa_factors` 0 行）；`scim_users/scim_tokens`（无 SCIM 配置）；P2 `custom_oauth_providers.custom_claims_allowlist`、`saml_providers.dedicated_scope`（均为 0 行）。`identities`/`users` 的唯一键差异是多租户变体，单租户语义等价。
+- **操作禁令**：不要对 p3 直接执行 `gotrue migrate`——补过列但 `schema_migrations` 仍缺 `20260831180000`、`20260911120000`，直接跑会因 `column already exists` 整体中止；要正规化须「先补版本行、再补剩余 DDL」。
+- **站点地址已修正（同日）**：`GOTRUE_SITE_URL=http://127.0.0.1`、`API_EXTERNAL_URL=http://127.0.0.1:9998` 会让邮件链接指向 localhost。改为 `https://lrcshare.com` 与 `https://lrcshare.com/auth/v1`，重建 `lrcshare-restore-gotrue`（同镜像 v2.198.0，同网络/端口/健康检查，`--entrypoint /usr/local/bin/gotrue serve`），旧容器改名 `lrcshare-restore-gotrue.prev-20261230T071703Z` 保留回滚。链接形如 `https://lrcshare.com/verify?token=…`，故 nginx 增 `location = /verify → 127.0.0.1:9998`（交给 GoTrue 校验后 303 跳回站点）。实测：`generate_link` 200 → 公网 GET 该链接 **303** → `https://lrcshare.com#access_token=…&type=recovery`；`/`、`/admin/login`、`/auth/v1/health`、`/song/<id>` 均 200。
+- **待定（未改）**：`GOTRUE_JWT_ISSUER` 仍是 `http://127.0.0.1:9998`，只影响令牌 `iss` 声明（服务端签发与校验同源，不报错）；改动会让现有会话失效，暂不动。
+- **闲置容器清理（同日，用户批准直接删，不做观察期）**：删除 `lrcshare-restore-gotrue.prev-…`（回滚副本）、`lrcshare-gotrue`（v2.199.0 :9999）、`lrcshare-postgrest`（:8000，schema cache 载入 0 关系的空实例）、`lrcshare-json-pg`（独立空库实例）。删前核对：nginx / `/etc/lrcshare/*.env` / systemd / `deploy/` `netlify/` `src/` 均无对 8000、9999 的引用。删后剩余三容器：`lrcshare-restore-gotrue`、`lrcshare-postgres`、`lrcshare-restore-postgrest`；内存 `used 818Mi / available 2.6Gi`；`/`、`/songs`、`/admin/login`、`/auth/v1/health` 与内网 SSR 均 200。遗留空卷 `lrcshare-json-p3-data`（无业务库，仅 postgres 模板）待确认后删除。
+
+### 2026-12-30（续 5）· 我的投稿自助管理：整包编辑 + 已发布内容修改（代码完成、未部署）
+
+**阶段目标**：让用户在不找站长的情况下管理自己的投稿——待审/被拒可改、已发布可申请修改、全部走「投稿」这一张表单，不做第二套逻辑。
+
+**① 待审/被拒投稿整包编辑（已完成）**
+- `GET /api/account/submissions?draft=<id>` 回填整包 `song_data`；`edit-draft` 保存即回待审，被拒的清空 `reject_reason/rejected_at` 并通知站长（`action='resubmit'`）。
+- 前端 `SubmitView` 支持 `?edit=<id>`；`MySubmissionsView` 的「编辑」改为跳转。
+
+**② 已发布内容可改元数据 + 歌词（本轮完成）**
+- 数据模型：复用投稿表单，一条 `type='update'` 记录只覆盖「它自己的那个歌词版本」+ 该歌元数据；**不新建歌曲、不增删版本**。
+- 唯一性：`sql/55` 把 `uq_submissions_pending_update` 从 `(账号, target_song_id)` 改为 `(账号, target_song_id, song_data->>'version_id')`，不同版本可并行，同版本重复提交 409 `DUPLICATE_PENDING`。
+- 落库：`_lib/submission-publish.mjs` 抽出 `syncArtistsFromSongData` / `resolveAlbumForSong` 供发布与修改共用；新增 `writePublishedSongContent`（元数据只 PATCH 变化字段、贡献关系有变化才全量替换、覆盖指定 `version_id` 歌词）与 `resolveApprovedSongData`（未采纳字段回填库内原值）。
+- 审核：`applyContentUpdate` 支持整包修改与 `approved_fields` 逐字段采纳；`published_refs` 记录 `approved_fields/not_approved_fields` 便于追溯；改类记录仍不写创建类键，避免回收链误删。
+- 接口：`GET draft&version=` 返回已发布内容回填（含版本 `format` 与 TTML 原文）；`POST request-update` 收整包 `payload`，站长免审直写并回写 `last_updated_*`，普通账号进审核。
+- 前端：已发布版本「修改」→ `?edit=<投稿id>&version=<版本id>`，版本类型锁定（TTML 整体覆盖、LRC 读行表合成后拆分），隐藏批量；后台审核弹窗逐字段「原值 → 申请值」+ 默认全选采纳 + 新建艺术家就地补 ID。
+
+**③ 一致性修正（用户提出的口径）**
+- 待审/被拒的「修改申请」现在**也可直接编辑**：`edit-draft` 不再拒绝 `type='update'`，只锁死 `target_song_id/version_id`（以库内为准），其余与普通投稿同权；被拒的保存后回 pending 并通知站长。
+- 前端 `MySubmissionsView` 的编辑入口对两类行统一；已发布版本的「修改（审核中）」按钮改为禁用态并提示去待审页签编辑。
+- 设计原则落地：**删除、编辑、重新提交都只是同一条 `submissions` 记录的状态流转**，共用一张表单、一套校验、一个保存动作。
+
+**验证（本地 3101 临时函数服务 + 真实库，测试数据已清理）**
+- draft 回填（LRC/TTML/update-pending）200；整包修改 201 `review`；同版本重复 409；不同版本并行 201；越权 404/403。
+- 站长免审 200 `applied`，元数据与指定版本歌词即时生效（测试后 `is_owner` 已还原）。
+- 逐字段采纳：仅勾选「歌名 + 歌词」时，时长/曲目/视频保持原值；`approved_fields` 正确落库。
+- 编辑待审申请：伪造 `target_song_id/version_id` 被锁死，线上歌词行 0 改动；编辑被拒申请 → `resubmitted`、`reject_reason` 清空。
+- `node --check` / `npm run type-check` / `npm run build:client` 全通过；投稿计数回到 123/16/19。
+
+**未覆盖 / 待办**
+- 后台 `/api/admin/submission-publish` 的 HTTP 层未跑（无站长可用口令），其调用链已在服务层验证。
+- 浏览器真机点选未做（需登录会话走完整表单）。
+- `sql/55` 只做索引替换，未跑 dump→restore 闭环；`db/schema.sql` 已同步。
+
+### 2026-12-30（续 6）· 文档体系建立（标准手册 / Agent 手册 / 开发手册）
+
+- **问题**：此前只有「日常运维」和「开发规范」，服务器侧配置（systemd / Nginx / 容器参数 / env / 运维脚本）从未入库，导致「代码可迁移、服务不可复刻」；开发过程的决策与坑也只在对话里。
+- **约定**：三份文档，职责固定——
+  1. `运维手册.md`：唯一标准手册（架构、目录三类标注、软件与版本、配置全文、env 总表、备份恢复、从零复刻、验收排障、代码复用约定）。
+  2. `AGENTS.md`：给 AI 的操作手册（环境事实、连接模板、判断树、红线、汇报格式）。
+  3. 本文件：开发阶段手册（做到哪、停在哪、决策与取舍）。
+- **采集方式**：从服务器实测采集 unit / nginx / compose / ops 脚本 / env 键名 / 版本，脱敏后写入；未实测的一律标注「未确认」。
+- **已发现并写入手册的架构风险**：
+  - 线上 GoTrue/PostgREST 是 `lrcshare-restore-*` 手工容器（`restart=no`），与 compose 的 8000/9999 不一致，**重启服务器后认证与 REST 不会自启**。
+  - `/opt/lrcshare/compose` 缺 `.env`，直接 `docker compose up` 会失败。
+  - `/opt/lrcshare/app/src` 不是 git 仓库，线上版本不可追溯（建议写 `DEPLOYED_COMMIT`）。
+- **AGENTS.md 补充「第 9 节 自用执行清单」**：开工前引用方检索与矩阵模板、验证套路（临时函数服务/登录/远程 SQL 两种写法/清理模板）、收工前 DoD、绝对不做、易犯错清单。定位为「AI 每次任务开工前重读、收工前自查」。
+- **下一步（需确认后执行）**：compose 整改（含 8001/9998 与 `.env`）、部署 commit 标记、浏览器端 E2E 补测。
+
+### 2026-12-30（续 7）· 修改结果反馈给投稿人 + 待人工复测清单
+
+**已完成**
+- `netlify/functions/mailer.mjs`：`generateEmailHTML` / 请求体新增可选 `update_summary { accepted[], rejected[] }`，审核通过邮件正文出现「本次修改的处理结果：已采纳 / 未采纳（保持线上原值）」，字段标签统一转义。
+- `src/views/admin/SubmissionsView.vue`：整包修改审核通过后，用**服务端返回的** `refs.approved_fields / not_approved_fields` 生成中文标签回传邮件（不在前端另算一遍），成功提示也列出未采纳字段。
+- 验证：`node --check mailer.mjs`、`npm run type-check`、`npm run build:client` 通过；真实邮件未实发（避免打扰，需人工自测）。
+
+#### 待人工复测清单（未覆盖项，逐项确认）
+
+| # | 场景 | 前置 | 预期 |
+|---|---|---|---|
+| 1 | 后台审核 HTTP 层 | 站长登录 | `POST /api/admin/submission-publish` `action=content-update` + `approved_fields` 生效 |
+| 2 | 已发布修改全链路 | 普通账号 | 版本「修改」→ 回填 → 提交 → 待审 → 审核通过 → 线上变更 |
+| 3 | 待审修改申请编辑 | 普通账号 | 编辑保存后仍 pending，线上 0 改动 |
+| 4 | 逐字段采纳 UI | 审核端 | 取消勾选的字段线上保持原值 |
+| 5 | 审核通过邮件 | 真实 SMTP | 正文出现「已采纳 / 未采纳」块 |
+| 6 | 被拒申请改后重提 | 普通账号 | 回 pending、清拒绝原因、站长收到 resubmit 通知 |
+| 7 | 同版本重复入口 | 普通账号 | 按钮禁用「修改（审核中）」；直调接口 409 |
+| 8 | 缓存与前台生效 | 审核通过后 | 歌曲页/列表刷新即见新内容 |
+| 9 | 备份恢复闭环 | 运维 | `sql/55` 后的 dump → restore → 页面可用 |
+| 10 | 上线冒烟 | 部署后 | 前端 + 函数同版本，核心链路无 404 |
+| 11 | 旧接口已下线 | 普通账号 | `POST request-update` 不带 `payload` 返回 400 `LEGACY_REQUEST_DEPRECATED` |
+| 12 | 关于页系统状态 | 部署后 | `/api/status` 200；卡片四项服务、磁盘/内存/备份/证书正常显示 |
+| 13 | 健康巡检告警 | 部署后 | 手动制造异常（如停容器）→ 收到 `alert.sh --text` 邮件；6 小时内不重复 |
+| 14 | 函数挂掉时的状态兜底 | 部署后 | 停 `lrcshare-api` → 关于页显示「巡检快照 · X 分钟前」，不显示错误 |
+
+#### 已决策（不再做）
+
+- 分享（`music_shares`）不提供「申请修改」，只用删除/恢复（用户明确：分享没什么可改的）。
+- 用户中心不展示修改历史，只保留垃圾箱 / 已发布 / 待审核三类视图。
+- 旧「只改歌词」通道（`song_data.type='content_update'`）已删除，见续 8。
+
+### 2026-12-30（续 8）· 删除旧「只改歌词」通道（死代码收敛）
+
+**前置核实（实测，不是推测）**
+- 生产库 `submissions` 按 `(type, song_data->>type, status)` 分组：**没有一条 `type='update'`，也没有一条 `content_update`**（现存 158 条全部是 `create`）。数据层无需迁移。
+- 前端入口早已移除（`MySubmissionsView` 的旧小弹窗已删），旧接口只剩代码分支。
+
+**删除内容**
+- `netlify/functions/account-submissions.mjs`：删 `buildUpdatePayload` 与整段旧通道（版本/歌曲归属三重校验 + 站长直写 + 新增待审行）；`request-update` 现在只接受整包 `payload`，旧格式返回 400 `LEGACY_REQUEST_DEPRECATED`「页面已更新，请刷新后重试」；移除不再使用的 `writeLyricVersionContent` 导入。
+- `netlify/functions/_lib/submission-publish.mjs`：`applyContentUpdate` 删掉 `isPackageUpdate` 分支（只写歌词那条），只保留整包写回；`writeLyricVersionContent` 函数保留（仍被 `writePublishedSongContent` 的歌词步骤调用，是歌词写入的唯一实现）。
+- `src/views/admin/SubmissionsView.vue`：删 `isContentUpdateReview` 计算属性与 4 处旧文案/分支（审核弹窗标题、标签、写回提示、按钮文案、列表标签、openReview 条件、approve 路由条件、`approveContentUpdate` 的 `isPackage` 判定）。
+
+**验证**
+- `node --check`（三个服务端文件）、`npm run type-check`、`npm run build:client` 全部通过。
+- 全仓 `content_update` 仅剩两处历史说明：`sql/55` 注释与 `account-submissions.mjs:400` 的列表 `kind` 标签（API 字段值，不是分支逻辑，保持兼容不改）。
+- 未跑 HTTP 端到端（本地 8001/9998 隧道已断），已列入待复测清单第 11 项。
+
+### 2026-12-30（续 9）· 服务器监控：健康巡检 + 关于页系统状态
+
+**新增文件**
+- `netlify/functions/status.mjs`：`GET /api/status`（公开只读，缓存 30s，各项独立降级）。
+  - 返回：SSR / 接口 / REST / 数据库状态与耗时、磁盘与内存百分比、1 分钟负载、系统运行时长、容器状态、最近备份距今小时数、证书剩余天数、版本标记。
+  - 不返回：IP、绝对路径、内部端口、数据库名与账号、容器镜像、错误栈。
+- `src/components/SystemStatus.vue` + `AboutView.vue` 引入：关于页底部卡片，客户端拉取（不参与 SSG），刷新失败保留上次结果。
+- `deploy/server/ops/health-check.sh`：每 5 分钟巡检磁盘/内存/容器/接口/备份/证书，写 `/var/lib/lrcshare/status.json`，异常汇总走 `alert.sh --text`，同组异常 6 小时内只发一次。
+- `deploy/server/ops/alert.sh`：在原脚本基础上支持 `--text "<正文>"`（健康巡检等非 systemd 场景），其余逻辑不变。
+- `deploy/server/systemd/lrcshare-health-check.service` / `.timer`：`OnBootSec=3min`、`OnUnitActiveSec=5min`。
+- `deploy/server/nginx/lrcshare-status.conf`：`location = /status.json` 直接静态返回巡检快照（不经过函数）。
+- 巡检脚本同时写两份同结构 JSON：`/var/lib/lrcshare/status.json`（函数读）与 `/srv/lrcshare/status/status.json`（Nginx 读，独立目录不受 `rsync --delete` 影响）。
+- 前端兜底：`/api/status` 失败自动退到 `/status.json`，并标注「巡检快照 · X 分钟前」，避免把 5 分钟前的数据当实时值。
+- 路由登记：`deploy/server.mjs` `EXACT_ROUTES` 增 `/api/status`；`netlify.toml` 增对应重定向（两处必须同时改）。
+
+**验证**
+- `node --check`（status.mjs、server.mjs）、`bash -n`（两个脚本）、`npm run type-check`、`npm run build:client` 全部通过。
+- 本地起 3101 实测 `/api/status` 返回 200：本地无 3100 SSR 与远端隧道，故 `ssr/rest/db` 为 false、`disk_used_pct` 正常返回，符合预期降级。
+- 服务器侧未部署：巡检脚本与 timer 尚未安装、`/var/lib/lrcshare/status.json` 尚未生成，故线上接入后 `containers/backup` 才会从 null 变为真实值。
+
+**上线时需要做的（未执行）**
+1. 复制 `health-check.sh`、新版 `alert.sh` 到 `/opt/lrcshare/ops/`（755）。
+2. 复制两个 unit 到 `/etc/systemd/system/`，`systemctl daemon-reload`，`systemctl enable --now lrcshare-health-check.timer`。
+3. 部署 `status.mjs`、`deploy/server.mjs`、`netlify.toml` 变更，重启 `lrcshare-api`。
+4. 建 `/srv/lrcshare/status`（755），把 `lrcshare-status.conf` include 进主站 server 块，`nginx -t && systemctl reload nginx`。
+5. 手动跑一次 `sudo /opt/lrcshare/ops/health-check.sh`，确认 `HEALTH_OK`、两份 status.json 生成，`curl 127.0.0.1:3000/api/status` 与 `curl https://域名/status.json` 的 `containers/backup` 均不为 null。
+6. 验证兜底：临时停 `lrcshare-api` → 关于页应显示「巡检快照 · X 分钟前」而不是错误。
+
+### 2026-12-31（续 10）· 已发布内容修改：弹框 + 历史歌可改 + 表单逻辑收敛
+
+**用户拍板的三点（原话依据）**
+1. 「点击修改 你应该是弹框啊」——不再跳 `/account/submit`，改为用户中心弹框。
+2. 「没有投稿记录的也让改啊 就是等于重新投稿罢了」——历史歌一律可改，首次提交自动补建承载投稿行。
+3. 「弹框不就是和投稿一个逻辑吗」——弹框字段 = 投稿页全部字段，且 song_data 组装/校验必须同一份实现。
+
+**服务端（`netlify/functions/account-submissions.mjs`）**
+- `buildLegacySongItems` 重写：补查历史歌的**已发布歌词版本**（`lyric_versions.status='published'`），按版本展开成与普通条目同形状（`kind='song_legacy'`、`legacy=true`、`version_id/format/langs/is_primary/version_ids/pending_update`）；无版本时退回单条 `version_id=null`（不给修改入口）。
+- `buildPublishedDraft` 拆为 `buildDraftSongData`（歌曲元数据 + 指定版本）+ 两个包装：
+  - `buildPublishedDraft(row, versionId)`：有投稿行，归属以「本人提交 + 版本在 `published_refs` 内」收口（403 `FORBIDDEN`）。
+  - `buildLegacyPublishedDraft(songId, versionId, accountId)`：无投稿行，归属以 `songs.contributor_id` 收口，返回 `id=null, legacy=true`。
+- 新增 GET 分支 `?song=<歌曲 id>&version=<版本 id>`（缺 version → 400；他人歌曲 → 403；未上线 → 400）。
+- 新增 `createCarrierSubmission`：历史歌首次修改时补建 `type='create', status='approved'` 承载行，`published_refs={song_id, lyric_version_ids, carrier:true}`；`lyric_version_ids` **取该歌全部上线版本**（只记当前版本会让同歌其它版本下次修改被 403 挡住），`created_at` 沿用歌曲创建时间（列表「发布于」不显示成今天），并发冲突反查后沿用。
+- `handlePublishedUpdate` 支持无投稿行：有 `id` 按 id 取行；否则按 `song_id` 反查产物记录，仍没有则校验归属后补建承载行，之后走原有校验链（垃圾箱 / 非 approved / 版本归属 / 歌已上线 / 站长免审 / 待审 409）。
+
+**前端**
+- 新增 `src/lib/songPayload.ts`（唯一实现）：`buildSongDataFromForm`（格式锁、TTML 500KB、未拆分兜底、多语言合成 `enhanced`、TTML 解析失败抛错）、`songDataToFormState`（含 `toArtistTags`）、`validateSongForm`、`parseLyricVersions`、`isTtmlText`。
+- 新增 `src/components/account/ModifyPublishedDialog.vue`：弹框内是投稿同款字段（歌曲名/歌手/专辑/年份/专辑艺术家/时长/曲目号/作词/作曲/编曲/视频链接/歌词 + 版本编辑器）；打开时按 `target.submissionId` 分流 `?draft=` 或 `?song=`；LRC 版本读行表合成总 LRC 回填（与投稿页同口径），TTML 版本原文整体回填不拆。
+- `src/lib/api.ts`：`requestPublishedUpdate` 的 `id` 变可选、新增 `song_id`；新增 `getLegacyPublishedDraft(songId, versionId)`。
+- `src/views/account/MySubmissionsView.vue`：「修改」改为打开弹框；`canRequestUpdate` 允许 `kind='song_legacy'`（要求 `version_id`）；历史条目文案改为「可直接修改，首次修改后补建投稿记录」。
+- `src/views/SubmitView.vue`：删除已发布修改模式（`isPublishedEdit/publishedEdit/editVersionId`、`?version=` 读取、格式锁提示、两条提交分支与相关文案）；`?edit=<id>` 的待审/被拒/修改申请编辑保留；`handleSubmit` 改用 `buildSongDataFromForm` + `validateSongForm`，`parseLyrics` 改用 `parseLyricVersions`（两页歌词解析只剩一份）。
+
+**验证（本地实测，3101 起新代码）**
+- `node --check account-submissions.mjs`、`npm run type-check`、`npm run build:client` 通过；vite dev 按需编译 `ModifyPublishedDialog.vue`/`SubmitView.vue`/`songPayload.ts` 均 200。
+- 列表：`GET ?scope=lyric&status=approved` 历史歌已按版本展开（`kind=song_legacy` + `version_id` + `format`），普通条目形状不变。
+- 回填：`?draft=sub_test_mod_1&version=lv_test_mod_1` 与 `?song=s1787729354553&version=lv_8769071ddc02` 均 200 且字段齐全；缺 version → 400「缺少歌词版本 ID」；他人歌曲 → 403「该歌曲不属于当前账号」。
+- 提交（普通账号，进审核）：有投稿行 → 201 `mode=review`；同一版本重复提交 → 409 `DUPLICATE_PENDING`；历史歌（不传 `id`，只传 `song_id`）→ 201 `mode=review`，且补建了承载行（`published_refs.carrier=true`、`created_at` 沿用歌曲创建时间、`lyric_version_ids` 覆盖上线版本）。
+- 测试数据已清：2 条 pending 修改申请 + 2 条承载行已删；`submissions` 计数回到 approved 124 / pending 16 / rejected 19。
+
+**未覆盖（原因 + 风险）**
+- 站长免审直写（`mode=applied`）：未测（无站长口令，且不愿在生产短暂改 `is_owner`）。该分支走的是 `writePublishedSongContent`，与后台审核通过同一实现，风险低但未实测。
+- 多版本历史歌的承载行版本清单：库中不存在「≥2 个上线版本且无投稿记录」的歌，逻辑已按全量版本写入，但无样本可端到端验证。
+- 浏览器端交互（弹框打开/切换/提交后的列表刷新）未做自动化，交由用户复测。
+
+**已知债务**
+- 弹框与投稿页的**模板字段**仍有两份 markup（逻辑与契约已收敛到 `songPayload.ts`）；如后续继续加字段，应抽 `SongMetaFields` 子组件，而不是再复制一次。
+- 弹框新增艺术家（`id=null` 的 tag）未携带 `new_artists`，与旧「修改已发布内容」行为一致：新建艺术家不会自动建库（后台审核时由审核端补 ID）。
+
+### 2026-12-31（续 11）· 复测反馈修复：页签串数据 / 申请编辑跳页 / 撤回语义 / 审核端只列改动字段
+
+**用户反馈（原话要点）**
+1. 「这个采纳字段能不能只拿他改了的 而不是全部 搞得我有种全部重新写入一遍的错觉」
+2. 「修改申请那个待审核的再点编辑 又跳回到投稿歌词页了 你根本没有修好……这个不应该放到已发布里面 只应该放到待审核里面」
+3. 「你没有伪造 TTML 的数据 我没法测 还有 U8 的多语言版本」
+4. 「待审核的不应该叫删除 那是撤回……撤回的意思就是从我本来应该审核到我无需审核的状态叫撤回。当然，他按撤回的时候得发邮件告诉我」
+
+**根因（实测）**
+- `GET ?scope=lyric&status=pending` 返回 `counts.pending=1`，但 `items` 里塞了 18 条 `status=approved` 已发布/历史条目。
+- 代码：`items = [...publishedLyric, ...genericItems, ...legacyItems]`，只有 `genericItems` 按 status 过滤 → 待审核 / 未通过 / 垃圾箱三个页签都混入全部已发布内容。用户在待审核里点的「编辑」其实是已发布条目的老跳页入口。
+
+**修复**
+- `account-submissions.mjs`：页签过滤作用到全部条目——全部=已发布+在审+历史；已发布=已发布+历史；待审核/未通过/已撤回=仅该状态；垃圾箱=仅垃圾箱。
+- `account-submissions.mjs`：新增 `notifyAdminWithdraw`；`request-delete` 命中 `status='pending'` 时发撤回通知（站长先收到「待审核」邮件，撤回必须告知），响应带 `withdrew:true`。
+- `ModifyPublishedDialog.vue`：新增 `mode='pending-update'`——回填 `?draft=<id>`（整段申请歌词，不读线上行表），提交走 `edit-draft` 存回同一条记录；标题/按钮/说明随模式切换。
+- `MySubmissionsView.vue`：`type='update'` 的「编辑」改为开同一个弹框；`status='pending'` 的操作按钮文案改「撤回」，确认框与结果提示同步（未通过仍叫删除，已发布仍是删除）。
+- `SubmissionsView.vue`（后台审核）：默认只列**有变化**的字段；歌词行改为真实比对（TTML 比原文，LRC 比「时间戳|结束时间|文本」行签名），不再恒定算「已改」；新增「显示全部字段」开关。
+
+**测试数据（已入库，供复测；挂在 `ct_n1tyn1ne` 名下、无投稿记录）**
+- `s_test_ttml_1` / 版本 `lv_1c7752d3d613`：TTML 版本（带 `ttml_text`），用于测 TTML 锁定与整体覆盖。
+- `s_test_multi_1` / 版本 `lv_8e91b2011be6`：中英双语版本（zh 原文 / en 译文），用于测多语言回填与版本编辑器。
+
+**验证**
+- `node --check`、`npm run type-check`、`npm run build:client` 通过。
+- 列表过滤：`status=pending` → 只 1 条（修改申请）；`status=approved` → 无 `content_update`、无非 approved 条目；`status=rejected` → 0 条（与该账号一致）。
+- 两条测试歌的 `?song=&version=` 回填 200：TTML 返回 `ttml_text` 且 `version_format=ttml`；多语言返回 `version_format=lrc`（前端读行表合成 zh/en 两组）。
+- 待审申请编辑：`edit-draft` 返回 `{id: 同一条, mode:'applied', status:'pending'}`，未新增申请。
+- 撤回：`request-delete` 返回 `{withdrew:true}`，服务端无邮件错误日志（撤回邮件已发）；随后 `restore` 回到 `pending`，待审核恢复 1 条。
+
+**未覆盖 / 已知点**
+- 撤回后 `restore` 恢复回待审核不会补发「待审核」邮件（站长只收到撤回邮件）。如需补发，另开一条改动。
+- 审核端「歌词是否改动」按行签名比对：LRC 版本若只改语言标注（不改时间戳/文本）不会被判为改动。
+- 测试歌仍在库中（标题带「【测试】」且 `is_hidden=true`），复测完通知我删除。
+
+### 2026-12-31（续 12）· 历史歌也允许删除（作者删除权不被数据形态限制）
+
+**用户要求**：「这种没有投稿记录的歌为什么不能删除，我说了我们没有禁止用户删除的权利」。
+
+**改动**
+- `account-submissions.mjs#createCarrierSubmission`：`versionId` 变可选；承载行的 `lyric_version_ids` 只收**本账号可管理**的上线版本（`contributor_id is null or = 本人`），避免把他人补充的版本算进本账号的删除/下线权限。
+- `account-submissions.mjs#handleRequestDelete`：按投稿 id、按产物都查不到行时，把 `id` 当歌曲 id 走 `createCarrierSubmission`（校验 `songs.contributor_id`）再继续，删除/恢复/彻底删除与普通投稿同一条链路。
+- `buildLegacySongItems`：历史歌的版本列表同样只列本账号可管理的版本（他人补充的版本不给修改/删除入口）。
+- `MySubmissionsView.vue`：`canRequestDelete` 去掉 `!item.legacy`，历史歌也显示「删除」；提示文案改为「可直接修改或删除；首次操作后会补建投稿记录」。
+
+**验证（本地 3101/3000 实测）**
+- `POST request-delete {id: 歌曲 id, version_id}` → `{mode:'version-hidden', song_offline:true}`；库内自动补建承载行（`carrier:true`）、版本 `withdrawn`、歌曲 `draft`。
+- `POST restore {id: 承载行 id, version_id}` → `{status:'approved'}`；库内版本与歌曲均回到 `published`。
+- 测试用承载行已删，两首测试歌恢复为「无投稿记录」状态，供继续复测。
+- `node --check`、`npm run type-check` 通过。
+
+**未覆盖**
+- 历史歌「彻底删除」未单独实测（与普通投稿共用 `purgeSubmission`，其级联逻辑此前已验收）。
+
+### 2026-12-31（续 13）· 专辑选择抽成唯一组件（投稿页 / 修改弹框共用）
+
+**用户反馈**：「这不是前端可选不可选，你看看投稿本来是个啥逻辑嘛，人家肯定是可以选的，如果没有，再新建，和歌手艺术家是一样的」——修改弹框里的专辑只能手打、选不了库内已有专辑。
+
+**根因**
+- 弹框沿用投稿页的 `input + 下拉`，但聚焦条件是 `album.name && …`：有回填值时聚焦只按当前名字过滤（只剩自己那 1 条），空值时聚焦根本不弹；字典加载失败只 `console.warn`，下拉直接消失，退化为纯手输。
+- 同一段专辑选择逻辑在 `SubmitView` 与 `ModifyPublishedDialog` 各有一份（复用红线：第二次出现即缺陷）。
+
+**改动**
+- 新增 `src/components/AlbumPicker.vue`（唯一实现）：聚焦即列候选（未输入时列前 10 张）、输入按名称模糊过滤、点选回传专辑对象；`linkedId` 非空显示「已关联数据库专辑」。
+- `SubmitView.vue` / `ModifyPublishedDialog.vue` 均改用该组件；两处 `albumDropdown / albumDropdownOpen` 状态与过滤逻辑删除，父组件只保留「输入是否精确匹配库内专辑 → 关联/清空 album_id、封面、简介」。
+- 选不中继续手输新专辑名，`album_id` 为空由服务端 `resolveAlbumForSong` 新建（原有行为不变）。
+
+**验证**
+- `npm run type-check`、`npm run build:client` 通过。
+- 待用户复测：投稿页与修改弹框点专辑输入框应立刻出现候选；点选后年份/封面/简介/专辑艺术家联动，且显示「已关联数据库专辑」。
+
+**未覆盖**
+- 服务端「按名字查重复用」未做（本轮只解决"选不到"；同名重复专辑风险仍在，用户明确表示不是查重问题）。
+- 审核端打开弹框仍用列表快照（`openReview` 未重拉最新申请数据），已在对话中说明，等确认再改。
+
+### 2026-12-31（续 14）· 审核端不再用旧快照审核（防「通过旧版本」）
+
+**用户要求**：「改了吧 以防万一吧，我怕他投稿了，我读到一个旧的，然后我通过了，那不是完蛋吗」。
+
+**改动（双保险）**
+- 前端 `SubmissionsView.vue`：`openReview` 先按 id 用 `adminApi.getAll('submissions', { eq: { id } })` 重拉最新投稿再渲染；内容与列表快照不同时提示「已载入该投稿的最新内容（列表数据已过期）」；**读取失败直接中止打开**（不用旧快照审核），提示刷新列表。
+- 服务端 `admin-submission-publish.mjs`（`content-update`）：内容一律取刚按 id 读出的 `submission.song_data`，不再采信客户端回传的 `edited_data`。审核端只决定「哪些字段采纳」（`approved_fields`）与新建艺术家 ID（`new_artists`），因此即便审核页是旧快照，写回线上的也是库内最新申请内容。
+
+**验证**
+- `node --check admin-submission-publish.mjs`、`npm run type-check`、`npm run build:client` 通过；3000 端口已用新代码重启。
+
+**未覆盖 / 注意**
+- 未做端到端「旧快照审核」实测（需要 admin 会话；`707651735@qq.com` 非 owner）。回归路径：审核一条修改申请并确认写入内容来自 `submissions.song_data`。
+- 若后续要在审核端直接改申请内容（当前 UI 不允许），需要恢复客户端内容入参。
+
+### 2026-12-31（续 15）· 去掉历史歌提示文案 + 修 TTML 测试数据
+
+**用户反馈**
+1. 「该歌曲没有投稿记录（早期由后台直接发布）…」这类提示用户没必要知道，应该无感。
+2. 修改 TTML 测试歌时提示「TTML 解析失败，请检查格式（仅支持 clock-time 时间戳）」——问是测试数据错还是代码错。
+
+**结论：测试数据错，代码没问题**
+- `@applemusic-like-lyrics/ttml` 的 `parseBody → processLineElement` 第一件事是取 `<p>` 上的 `itunes:key`，**取不到就整行丢弃**（dist 源码：`const id = this.getAttr(p, NS.ITUNES, Attributes.Key); if (!id) return`）。
+- 我造的测试 TTML 没有 `xmlns:itunes` / `itunes:key`，所以 `TTMLParser.parse` 返回 0 行 → `parseTtmlToRows` 空 → 前端抛「TTML 解析失败」。
+- 用 jsdom 注入 DOMParser 实测：无 `itunes:key` → 0 行；补上后 → 2 行（L1 1000-4000、L2 5000-8000）。
+
+**改动**
+- 测试版本 `lv_1c7752d3d613` 的 `ttml_text` 更新为 AMLL 规范形态（`xmlns:ttm`、`xmlns:itunes`、`itunes:timing="Line"`、`<head><metadata><ttm:title>`、每行 `<p … itunes:key="L1|L2">`）。
+- `MySubmissionsView.vue`：删除历史歌的说明文案（用户无感）；仅保留「无歌词版本 → 暂不支持自助修改或删除」这一功能性提示。
+
+**验证**
+- jsdom 实测新 TTML 解析出 2 行；接口 `?song=s_test_ttml_1&version=lv_1c7752d3d613` 返回 `version_format=ttml` 且含 `itunes:key`。
+- `npm run type-check`、`npm run build:client` 通过。
+
+**未覆盖**
+- 未在浏览器里点完 TTML 修改提交（需登录会话）；解析器层面的 0 行问题已用同一库在 Node+jsdom 复现并验证修复。
+- 仓库内没有任何真实 TTML 版本（`format='ttml'` 只有这条测试数据），所以「已有 TTML 歌修改」仍以该测试数据为准。
+
+### 2026-12-31（续 16）· TTML 语言识别、本地邮件 CORS、批量审核纳入修改申请
+
+**用户反馈**
+1. 投稿页粘贴 TTML 能自动识别语言并让人确认，修改弹框不支持。
+2. 拒绝投稿时提示「邮件发送失败 Failed to fetch」。
+3. 站长端批量审核把修改申请排除在外，应走同一套逻辑。
+
+**① 修改弹框 TTML 也拆语言版本**
+- `ModifyPublishedDialog.vue`：`parseLyrics` 去掉 TTML 早退；`watch(lyrics)` 不再跳过 TTML；打开草稿后（TTML / 待审申请）主动解析一次。
+- TTML 原文仍整体提交（`ttml_text`），版本列表只用于核对/调整语言标注；提示文案同步更新。
+- 实测（dev 页面内调 `parseLyricVersions`）：TTML → `[{lang:'zh', kind:'original', lines:2}]`。
+
+**② 拒绝邮件 Failed to fetch（本地环境）**
+- 根因：`VITE_MAIL_BASE=https://lrcshare.com`，邮件函数只放行 `*.lrcshare.com`；从 `http://localhost:17321` 调用时预检无 `access-control-allow-origin` → 浏览器直接 `Failed to fetch`。
+- 改动：`mailer.mjs` 增加仅本地生效的开关 `MAIL_ALLOW_LOCAL_ORIGIN=1`（放行 `http(s)://localhost|127.0.0.1:<port>`）；本地 env 文件追加该键；新增 `.env.local`（git 忽略）把 `VITE_MAIL_BASE` 指向 `http://127.0.0.1:3000`。
+- 实测：`OPTIONS http://127.0.0.1:3000/api/mailer`（Origin=`http://localhost:17321`）返回 `access-control-allow-origin: http://localhost:17321`。
+- 注意：`VITE_*` 改动需重启 vite dev 才生效；生产不设该开关，行为不变。
+
+**③ 批量审核纳入修改申请（可逐字段撤销）**
+- `openBatchReview / openBatchReviewAll` 不再排除 `type='update'`。
+- 新增 `loadUpdateDiffs()`：批量查 `songs / song_contributors / albums / lyric_versions / song_lyric_lines` 取线上原值，用与单曲审核同一份 `buildUpdateRows` 计算改动字段（歌词按行签名/TTML 原文比对）。
+- 表格新增「申请改动（✕ = 不采纳该字段）」列（移动端卡片同样展示）：改动字段以 tag 高亮，点 ✕ 把该字段回退成线上原值并重新计算 → 该字段不再进入 `approved_fields`，等价于拒绝该字段；整条拒绝仍走原批量拒绝。
+- `publishSubmission` 对 `type='update'` 改走 `content-update`，携带 `base_song_data`（打开时的申请原文）做并发校验：与库内不一致返回 409 `STALE_APPLICATION`「该修改申请已被更新，请刷新列表后重新审核」；一致则采信审核端内容（支持批量表内编辑）。
+- 服务端 `admin-submission-publish.mjs` 的 `content-update` 相应支持 `base_song_data`；未传（单曲审核旧路径）仍以库内为准。
+- 单曲审核 `approveContentUpdate` 也补发 `base_song_data`，旧快照审核同样会被 409 拦住。
+
+**验证**
+- `node --check mailer.mjs / admin-submission-publish.mjs`、`npm run type-check`、`npm run build:client` 通过；3000 端口重启加载新代码与 `MAIL_ALLOW_LOCAL_ORIGIN`。
+- `parseLyricVersions(TTML)` 在浏览器实测返回中文原版 1 版。
+
+**未覆盖 / 风险**
+- 批量审核含修改申请的端到端未实测（需站长会话）：改动高亮、✕ 撤销、409 stale、只采纳部分字段四条路径待站长复测。
+- 批量表里修改申请仍复用投稿表格单元格（可编辑），字段级展示以「申请改动」列的高亮 tag 为准。
+
+### 2026-12-31（续 17）· 监控区改为可复用的深色控制台面板
+
+**用户反馈**：「不用改数据逻辑，但这个监控太丑，想要能复用的高端监控样板」。
+
+**改动（只换展示，不动 `/api/status` 数据契约）**
+- 新增可复用组件组 `src/components/monitor/`：
+  - `MetricTile.vue`：指标块（等宽大数字 + 阈值配色 + 可选细环进度 + 副标题）。
+  - `ServicePill.vue`：服务状态胶囊（正常呼吸点、异常红点、延迟等宽显示）。
+  - `StatusPanel.vue`：整块面板（细网格底纹 + 角落辉光 + 整体状态呼吸点 + 版本 chip + 更新时间/刷新 + 服务行 + 指标网格 + 数据服务 chips），数据与快照来源（live / cached）都由 props 传入。
+  - `types.ts`：`StatusData / StatusService / Tone` 公共类型。
+- `SystemStatus.vue` 只保留取数逻辑（`/api/status` → 失败退 `/status.json` 快照、失败不清空旧值），模板换成 `<StatusPanel>`；后续后台仪表盘、移动端可直接复用同一套组件。
+
+**验证**
+- `npm run type-check`、`npm run build:client` 通过；`http://localhost:17321/about` 实测渲染正常（暗色面板、服务胶囊、磁盘/内存细环、负载与运行时长）。
+- 本地「页面渲染 异常」「1 分钟负载 0」按用户要求**保持原样不修**（本地没起 SSR、Windows 无 loadavg）。
+
+**未覆盖**
+- 未在生产快照（含容器/备份/证书三项）下复测：本地 `ops-status` 为空，底部三项不渲染属预期。
+
+### 2026-12-31（续 18）· 监控迁到首页、关于页去掉、清理测试数据、发版资料补齐
+
+**用户决定**
+- 监控面板放**首页「优秀贡献者」下方整块**，关于页**彻底移除**；手机端要能看。
+- 删除全部测试数据。
+- 发版前还要：README 更新、changelog 更新、新增文章《LrcShare V4 版本导览》（对齐 V3 导览的结构）。
+
+**改动**
+- `HomeView.vue`：在「优秀贡献者」section 之后挂 `<SystemStatus />`（全宽整块，移动端走 `grid-cols-2`）。
+- `AboutView.vue`：删除 `<SystemStatus />` 与 import，监控只保留首页一处（不重复展示）。
+- `SystemStatus.vue`：外层改为纯 `section.mb-8`（去掉原来给关于页用的 `border-t`）。
+- `src/data/changelog.ts`：新增 2026-12-31 组共 6 条（自助修改/逐字段采纳/撤回/统一实现/首页监控/细节修复），已跑 `npm run changelog:sync`（34 个日期 / 179 条 → CHANGELOG.md）。
+- `README.md`：投稿体系补「自助修改已发布内容」「自助删除与撤回」「投稿与修改共用一套实现」；管理后台补「批量审核含修改申请 + ✕ 撤销字段」「逐字段采纳 + 并发校验 409」；新增「系统状态监控」小节；数据库演进补 52–55。
+- 新增文章 `articles`：`id=art_v4_guide`、`slug=v4`、标题「LrcShare V4 功能导览」、作者 站长、published、sort=0，正文 2548 字，结构对齐 V3（首页 / 歌曲页 / 投稿 / 我的投稿 / 审核端 / 歌曲分享 / 开放 API / 账号与数据 / 结语），写入方式为 `$md$…$md$` 美元引用，避免引号转义问题。
+
+**测试数据清理（生产库）**
+- 删除：`songs` 3 首（`s_test_mod_1`、`s_test_ttml_1`、`s_test_multi_1`）、`lyric_versions` 3 个、`song_lyric_lines` 10 行、`submissions` 4 条（含 1 条待审修改申请与承载行）、`song_contributors` 3 条、`artists` 1 个（`ar_test_mod_1`）。
+- 清理后计数回到基线：approved 123 / pending 16 / rejected 19；`s_test%` 相关表全部为 0。
+
+**验证**
+- `npm run type-check` 通过；首页实测渲染监控整块（1120px 宽，服务四项 + 磁盘 78.5% / 内存 68.1% 细环 + 负载 + 运行时长）。
+- V4 文章回查：`slug=v4`、`status=published`、长度 2548，正文首段正常（无 BOM/乱码）。
+
+**未覆盖**
+- 未在手机视口截图核对（结构用 `grid-cols-2 md:grid-cols-4`，沿用关于页已验证的响应式类）。
+- 文章封面为空（与 V3 一致，前台走默认图）。
+- 发版仍未执行：commit / push / 部署都等用户明确指令；`sql/52`–`55` 需先在生产库执行。
+
+### 2026-12-31（续 19）· 业务库改名 `lrcshare_restore_p3` → `lrcshare_prod`
+
+**背景**：`restore_p3` 是 Phase 3 恢复演练留下的临时库名，`backup.env` 里原本就留了「换正式库时只改这里」的注释，但一直没收尾。用户趁夜间窗口要求改回正式名。
+
+**执行（服务器侧，停机窗口约 1 分钟）**
+1. 备份到 `/root/dbrename-20261231/`：9 份配置文件副本、两个容器完整 `inspect`、`gotrue.env`、停机前 `pg_dump`（3.5 MB）。
+2. 停 `lrcshare-api` + 停 gotrue / postgrest 两个容器。
+3. `pg_terminate_backend` 清连接 → `ALTER DATABASE lrcshare_restore_p3 RENAME TO lrcshare_prod`（在 `-d postgres` 下执行）。
+4. 改库名 9 处：`/etc/lrcshare/api.env`（`AUTH_DATABASE_URL`）、`backup.env`（`BACKUP_DATABASES`、`MAIL_LOG_DB`）、`restore/phase3/compose.yml`、`compose.auth.yml`、`ops/{setup-api,cleanup-api-usage,p5-drill,oss-restore-drill,p4b-tests}.sh`。
+5. postgrest 走 `docker compose -f compose.yml --env-file data.env up -d --no-deps` 重建。
+6. **gotrue 不能照 compose 重建**：实测容器 env 与 `compose.auth.yml` 已漂移（`GOTRUE_SITE_URL` / `API_EXTERNAL_URL` 实际是 `https://lrcshare.com`，compose 写 `127.0.0.1`），改为按 `docker inspect` 的实际 env 生成 `--env-file` 后 `docker rm` + `docker run` 重建。
+7. 起 api，回滚脚本留 `/root/dbrename-20261231/rollback.sh`。
+
+**验证**
+- 库清单只剩 `lrcshare_prod`；数据与改名前逐项一致：songs 779 / lyric_versions 791 / articles 5 / submissions approved 123、pending 16、rejected 19。
+- PostgREST 200、GoTrue 200（healthy）、SSR 首页 200、`/rest/v1` 匿名读 200、登录端点 400（参数校验，非 5xx）。
+- 主动触发 `lrcshare-backup.service`：`BACKUP_OK db=lrcshare_prod` 59 表 / 3.5 MB，日备 + `globals` + `env` 打包 + OSS 上传全部成功。
+- 文档同步：`AGENTS.md`（5 处 + 新增一条「容器 env 固化」坑）、`运维手册.md`（13 处 + 最后核对时间改 2026-12-31）、本地 `lrcshare-local-api.env`。
+
+**残留与风险**
+- `sql/50` 注释与本节以上历史日志保留旧库名，属既成事实记录，不回改。
+- 历史备份文件仍为旧名前缀（hourly 43 份 / daily 3 份），恢复时 `pg_restore -d lrcshare_prod` 即可，dump 内不绑定库名。
+- 发现既有缺口（非本次引入）：线上 `/api/status` 与 `/status.json` 均 404，首页监控面板在当前部署下只能显示「不可用」；`status.mjs` 与产出快照的巡检脚本都未部署到服务器。
+
+
+
+
+
+
+
+
+

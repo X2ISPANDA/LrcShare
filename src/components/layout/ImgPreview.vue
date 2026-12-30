@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport v-if="hydrated" to="body">
     <div
       v-if="ui.previewOpen"
       class="img-preview"
@@ -33,6 +33,8 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { useHydrated } from '@/composables/useHydrated'
+const hydrated = useHydrated()
 import { useUiStore } from '@/stores/ui'
 
 const ui = useUiStore()

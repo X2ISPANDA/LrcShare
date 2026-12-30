@@ -32,7 +32,20 @@ export default <RouteRecordRaw[]>[
       { path: 'submit', name: 'submit-legacy', redirect: '/account/submit' },
       { path: 'music-shares', name: 'music-shares', component: () => import('@/views/MusicSharesView.vue') },
       { path: 'music-share/submit', name: 'music-share-submit-legacy', redirect: '/account/music-share/submit' },
-      { path: 'login', name: 'login', component: () => import('@/views/auth/LoginView.vue') },
+      {
+        path: 'login',
+        name: 'login',
+        component: () => import('@/views/auth/LoginView.vue'),
+        // 登录成功后应回到触发登录的页面；入口漏带 redirect 时在此按来源补齐，
+        // 避免用户从任意页面点登录后无条件掉进用户中心。来源为认证页或首页时不补。
+        beforeEnter: (to, from) => {
+          if (to.query.redirect) return true
+          const fromPath = from.fullPath || ''
+          const skipPrefixes = ['/login', '/register', '/forgot-password', '/reset-password', '/verify-email', '/v/', '/r/']
+          if (!from.name || from.path === '/' || skipPrefixes.some(prefix => fromPath.startsWith(prefix))) return true
+          return { name: 'login', query: { ...to.query, redirect: from.fullPath } }
+        },
+      },
       { path: 'register', name: 'register', component: () => import('@/views/auth/RegisterView.vue') },
       { path: 'forgot-password', name: 'forgot-password', component: () => import('@/views/auth/ForgotPasswordView.vue') },
       { path: 'reset-password', name: 'reset-password', component: () => import('@/views/auth/ResetPasswordView.vue') },
@@ -100,8 +113,11 @@ export function setupAdminGuard(router: Router) {
   router.beforeEach(async to => {
     if (to.path.startsWith('/admin') && to.name !== 'admin-login') {
       const { supabaseAdmin } = await import('@/lib/supabase')
-      const { data } = await supabaseAdmin.auth.getSession()
-      if (!data.session) return { name: 'admin-login', query: { redirect: to.fullPath } }
+      // 用 getUser() 而不是 getSession()：getSession 只读本地会话、不校验令牌，
+      // 过期或伪造的会话会被放行，页面按管理员身份发请求，PostgREST 再以 anon 身份拒绝
+      // （表现为 song_secrets 等零授权表报 permission denied）。getUser 会向 auth 服务验一次令牌。
+      const { data, error } = await supabaseAdmin.auth.getUser()
+      if (error || !data.user) return { name: 'admin-login', query: { redirect: to.fullPath } }
       return true
     }
 

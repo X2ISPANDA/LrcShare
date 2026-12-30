@@ -1,5 +1,5 @@
 import { supabase } from './supabase'
-import { submitThroughUserApi } from './userApi'
+import { submitThroughUserApi, userFetch } from './userApi'
 import type {
   Album,
   AlbumWithArtists,
@@ -494,6 +494,125 @@ export const api = {
     return null
   },
 
+  /** 读取本人投稿详情（/account/submit?edit= 回填用；整包 song_data 按需拉取，不进列表）。
+   *  - 待审核 / 被拒绝：mode='draft'，整包字段可编辑；
+   *  - 已发布：需传 versionId，mode='published'，返回该歌当前元数据 + 该歌词版本信息（修改已发布内容）。 */
+  async getSubmissionDraft(id: string, versionId?: string): Promise<{
+    id: string
+    /** draft=待审/被拒投稿；published=已发布内容修改；update-pending=编辑待审/被拒的修改申请 */
+    mode?: 'draft' | 'published' | 'update-pending'
+    type: string
+    status: string
+    reject_reason: string
+    created_at: string
+    song_data: SongSubmissionData
+    batch_id: string | null
+    batch_size: number | null
+    song_id?: string
+    version_id?: string
+    version_format?: string
+  }> {
+    const suffix = versionId ? `&version=${encodeURIComponent(versionId)}` : ''
+    const res = await userFetch<{ success: true; data: any }>(
+      `/api/account/submissions?draft=${encodeURIComponent(id)}${suffix}`,
+    )
+    return res.data
+  },
+
+  /**
+   * 修改本人待审核 / 被拒绝的投稿（整包字段，与投稿页同一套白名单校验）。
+   * 被拒绝的投稿保存后回到待审核队列，返回 mode='resubmitted'。
+   */
+  async updateSubmissionDraft(id: string, payload: {
+    submitter_name?: string
+    contact_value?: Record<string, string>
+    submitter_public_contact?: boolean
+    contributor_id?: string | null
+    song_data: SongSubmissionData
+  }): Promise<{ id: string; mode: string; status: string }> {
+    const res = await userFetch<{ success: true; data: { id: string; mode: string; status: string } }>(
+      '/api/account/submissions',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'edit-draft',
+          id,
+          payload: {
+            user_name: payload.submitter_name || '匿名',
+            contact_value: payload.contact_value || {},
+            submitter_public_contact: !!payload.submitter_public_contact,
+            contributor_id: payload.contributor_id || null,
+            song_data: payload.song_data,
+          },
+        }),
+      },
+    )
+    return res.data
+  },
+
+  /**
+   * 历史已发布歌曲（没有任何投稿记录）的修改回填：歌曲当前元数据 + 指定歌词版本信息。
+   * 归属由服务端按 songs.contributor_id 收口；返回 id=null、legacy=true，
+   * 提交时改用 song_id 发起（服务端首次修改会补建承载投稿行）。
+   */
+  async getLegacyPublishedDraft(songId: string, versionId: string): Promise<{
+    id: null
+    legacy: true
+    mode: 'published'
+    type: string
+    status: string
+    reject_reason: string
+    created_at: string | null
+    song_id: string
+    version_id: string
+    version_format: string
+    song_data: SongSubmissionData
+  }> {
+    const qs = `song=${encodeURIComponent(songId)}&version=${encodeURIComponent(versionId)}`
+    const res = await userFetch<{ success: true; data: any }>(`/api/account/submissions?${qs}`)
+    return res.data
+  },
+
+  /**
+   * 申请修改已发布内容（整包字段 + 指定歌词版本）：复用投稿页同一套 song_data 契约。
+   * 站长免审即时生效（mode='applied'），普通账号进审核（mode='review'）。
+   * 有投稿行传 id；历史歌曲（无投稿记录）不传 id，改传 song_id（服务端补建承载行）。
+   */
+  async requestPublishedUpdate(payload: {
+    id?: string | null
+    song_id?: string | null
+    version_id: string
+    target_song_id: string
+    submitter_name?: string
+    contact_value?: Record<string, string>
+    song_data: SongSubmissionData
+  }): Promise<{ id?: string; mode: string }> {
+    const res = await userFetch<{ success: true; data: { id?: string; mode: string } }>(
+      '/api/account/submissions',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'request-update',
+          id: payload.id || undefined,
+          song_id: payload.song_id || undefined,
+          version_id: payload.version_id,
+          target_song_id: payload.target_song_id,
+          payload: {
+            user_name: payload.submitter_name || '匿名',
+            contact_value: payload.contact_value || {},
+            submitter_public_contact: false,
+            submitter_request_update: false,
+            submitter_request_clear: false,
+            submitter_bio: null,
+            contributor_id: null,
+            song_data: payload.song_data,
+          },
+        }),
+      },
+    )
+    return res.data
+  },
+
   // ============ 赞助 ============
 
   async getSponsors(): Promise<Sponsor[]> {
@@ -753,12 +872,14 @@ export const api = {
    * 前台获取已通过的歌曲分享（含关联贡献者昵称/头像/标签）。
    * 排序：sort>0 的置顶（数字小在前），其余按 approved_at 倒序。
    * PostgREST 无法直接表达 (sort=0) 布尔排序，数据量小，拉回后在内存分段排序。
+   * deleted_at IS NULL：作者移入垃圾箱的分享立即下线（RLS 之外的第二道保险）。
    */
   async getMusicShares(options: { limit?: number } = {}): Promise<MusicShare[]> {
     const { data, error } = await supabase
       .from('music_shares')
       .select(MUSIC_SHARE_FIELDS)
       .eq('status', 'approved')
+      .is('deleted_at', null)
       .limit(options.limit ?? 200)
     if (error) throw error
     const rows = await attachShareContributors((data || []) as any[])
@@ -771,7 +892,8 @@ export const api = {
 
   /**
    * 前台获取某贡献者名下已通过的歌曲分享（贡献者主页「TA 分享的歌曲」区块）。
-   * anon 的 SELECT RLS 只放行 approved，公共页面只展示已通过内容。
+   * anon 的 SELECT RLS 只放行 approved，公共页面只展示已通过内容；
+   * deleted_at IS NULL：作者移入垃圾箱的分享立即下线（RLS 之外的第二道保险）。
    * 排序同 getMusicShares：置顶优先，其余按通过时间倒序。
    */
   async getMusicSharesByContributor(contributorId: string): Promise<MusicShare[]> {
@@ -780,6 +902,7 @@ export const api = {
       .select(MUSIC_SHARE_FIELDS)
       .eq('status', 'approved')
       .eq('contributor_id', contributorId)
+      .is('deleted_at', null)
       .limit(100)
     if (error) throw error
     const rows = await attachShareContributors((data || []) as any[])

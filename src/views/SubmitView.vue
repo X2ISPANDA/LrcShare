@@ -1,11 +1,20 @@
 <template>
   <div class="max-w-3xl mx-auto">
     <div class="bg-white rounded-2xl shadow-sm p-8">
-      <h1 class="text-3xl font-bold text-gray-800 mb-2">📝 投稿歌词</h1>
-      <p class="text-gray-500 mb-4">提交你的歌词作品，管理员审核通过后将发布到网站</p>
+      <h1 class="text-3xl font-bold text-gray-800 mb-2">{{ updatePendingEdit ? '✏️ 编辑修改申请' : isEditing ? '✏️ 编辑投稿' : '📝 投稿歌词' }}</h1>
+      <p class="text-gray-500 mb-4">
+        <template v-if="updatePendingEdit">这条修改申请还没审核，改完保存仍在审核队列，不会重复提交或重复通知。</template>
+        <template v-else-if="isEditing">修改后保存即重新进入审核队列（上次状态：{{ editMeta?.status === 'rejected' ? '未通过' : '待审核' }}）。</template>
+        <template v-else>提交你的歌词作品，管理员审核通过后将发布到网站</template>
+      </p>
+
+      <!-- 编辑模式：回填被拒绝投稿的拒绝原因，提示本次要改什么 -->
+      <div v-if="isEditing && editMeta?.status === 'rejected' && editMeta?.reject_reason" class="bg-red-50 border border-red-200 rounded-lg p-4 mb-6 text-sm text-red-700 whitespace-pre-wrap break-words">
+        上次未通过原因：{{ editMeta.reject_reason }}
+      </div>
 
       <!-- 投稿须知 -->
-      <div class="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-6">
+      <div v-if="!isEditing" class="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-6">
         <div class="text-sm font-semibold text-amber-800 mb-2">📌 投稿须知</div>
         <div class="text-sm text-amber-700 leading-relaxed">
           本网站专注于收集<span class="font-semibold">音乐平台上没有滚动歌词</span>或<span class="font-semibold">因各种原因已下架</span>歌曲的歌词。<br />
@@ -13,8 +22,8 @@
         </div>
       </div>
 
-      <!-- 投稿模式切换：新歌曲 / 为已有歌曲补充版本 -->
-      <div v-show="!submitted" class="flex rounded-lg border border-gray-200 p-1 mb-6 text-sm">
+      <!-- 投稿模式切换：新歌曲 / 为已有歌曲补充版本（编辑既有投稿时锁定原类型，不允许切换） -->
+      <div v-if="!isEditing" v-show="!submitted" class="flex rounded-lg border border-gray-200 p-1 mb-6 text-sm">
         <button
           type="button"
           class="flex-1 py-2 rounded-md transition-colors cursor-pointer"
@@ -32,7 +41,14 @@
       <div v-show="!submitted && submitMode === 'version'">
         <h2 class="text-lg font-semibold text-gray-700 mb-1">🎶 补充歌词版本</h2>
         <p class="text-sm text-gray-500 mb-5">为站内已有的歌曲补充 TTML 或逐字 LRC 歌词版本，审核通过后将挂到该歌曲下。</p>
-        <VersionSubmitPanel @submitted="onVersionSubmitted" />
+        <!-- 编辑模式：目标歌曲固定为原投稿的歌曲，提交走 edit-draft -->
+        <VersionSubmitPanel
+          v-if="!editLoading"
+          :song="isEditing ? editVersionSong : null"
+          :edit-submission-id="isEditing ? editId : null"
+          :initial-lyrics="isEditing ? editVersionLyrics : ''"
+          @submitted="onVersionSubmitted"
+        />
       </div>
 
       <div v-show="!submitted && submitMode === 'song'" class="space-y-6">
@@ -89,7 +105,7 @@
         <div class="border-b pb-6">
           <div class="flex items-center justify-between mb-4">
             <h2 class="text-lg font-semibold text-gray-700">🎵 歌曲信息</h2>
-            <el-radio-group v-model="mode" size="small">
+            <el-radio-group v-if="!isEditing" v-model="mode" size="small">
               <el-radio-button value="single">单曲投稿</el-radio-button>
               <el-radio-button value="batch">批量投稿</el-radio-button>
             </el-radio-group>
@@ -123,32 +139,10 @@
 
             <!-- 专辑（单选 + 自动填充专辑艺术家/年份） -->
             <div class="flex gap-3 items-start">
-              <div class="relative flex-1">
+              <div class="flex-1">
                 <label class="block text-sm font-medium text-gray-700 mb-1">专辑 <span class="text-red-500">*</span></label>
-                <input
-                  v-model="albumName"
-                  type="text"
-                  class="w-full px-4 py-2 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-pink-500"
-                  placeholder="搜索已有专辑，或直接输入新专辑名"
-                  @input="onAlbumInput"
-                  @focus="albumName && onAlbumInput()"
-                  @blur="albumDropdownOpen = false"
-                />
-                <div
-                  v-if="albumDropdownOpen && albumDropdown.length"
-                  class="absolute z-10 w-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-60 overflow-y-auto"
-                >
-                  <div
-                    v-for="a in albumDropdown"
-                    :key="a.id"
-                    class="px-4 py-2 hover:bg-pink-50 cursor-pointer border-b border-gray-100"
-                    @mousedown.prevent="selectAlbum(a)"
-                  >
-                    <div class="text-sm font-medium text-gray-800">{{ a.name }}</div>
-                    <div v-if="a.year" class="text-xs text-gray-500">{{ a.year }}</div>
-                  </div>
-                </div>
-                <div v-if="albumId" class="text-xs text-green-600 mt-1">已关联数据库专辑（审核时沿用该专辑信息）</div>
+                <!-- 专辑选择统一走组件：聚焦列候选、输入模糊过滤，选不中可手输新建 -->
+                <AlbumPicker v-model="albumName" :albums="allAlbums" :linked-id="albumId" @input="onAlbumInput" @select="selectAlbum" />
               </div>
               <div class="w-28">
                 <label class="block text-sm font-medium text-gray-700 mb-1">年份</label>
@@ -258,8 +252,9 @@
             :disabled="submitting"
             class="px-8 py-3 bg-pink-500 text-white font-medium rounded-xl hover:bg-pink-600 transition disabled:opacity-50 disabled:cursor-not-allowed"
             @click="handleSubmit"
-          >{{ submitting ? '提交中...' : '提交审核' }}</button>
-          <RouterLink to="/" class="text-gray-500 hover:text-gray-700">返回首页</RouterLink>
+          >{{ submitting ? (isEditing ? '保存中...' : '提交中...') : (updatePendingEdit ? '保存申请' : isEditing ? '保存修改' : '提交审核') }}</button>
+          <RouterLink v-if="isEditing" to="/account/submissions" class="text-gray-500 hover:text-gray-700">取消</RouterLink>
+          <RouterLink v-else to="/" class="text-gray-500 hover:text-gray-700">返回首页</RouterLink>
         </div>
         </template>
       </div>
@@ -267,12 +262,21 @@
       <!-- 提交成功 -->
       <div v-show="submitted" class="text-center py-12">
         <div class="text-6xl mb-4">✅</div>
-        <h2 class="text-2xl font-bold text-gray-800 mb-2">提交成功！</h2>
+        <h2 class="text-2xl font-bold text-gray-800 mb-2">{{ updatePendingEdit ? '修改申请已更新' : isEditing ? '修改已保存' : '提交成功！' }}</h2>
         <p class="text-gray-500 mb-6">
-          我们已经收到您的歌词投稿，管理员会尽快审核。<br v-if="user?.email" />审核结果将通过邮件通知您，请留意查收。
+          <template v-if="updatePendingEdit">
+            申请已更新，仍在审核队列（审核通过后将覆盖线上内容）。<br v-if="user?.email" />审核结果将通过邮件通知您，请留意查收。
+          </template>
+          <template v-else-if="isEditing">
+            该投稿已回到待审核队列（修改前状态：{{ editMeta?.status === 'rejected' ? '未通过' : '待审核' }}）。<br v-if="user?.email" />审核结果将通过邮件通知您，请留意查收。
+          </template>
+          <template v-else>
+            我们已经收到您的歌词投稿，管理员会尽快审核。<br v-if="user?.email" />审核结果将通过邮件通知您，请留意查收。
+          </template>
         </p>
         <div class="flex items-center justify-center gap-3">
-          <button class="px-6 py-2 bg-pink-500 text-white rounded-lg hover:bg-pink-600" @click="continueSubmit">继续投稿</button>
+          <RouterLink v-if="isEditing" to="/account/submissions" class="px-6 py-2 bg-pink-500 text-white rounded-lg hover:bg-pink-600">返回我的投稿</RouterLink>
+          <button v-else class="px-6 py-2 bg-pink-500 text-white rounded-lg hover:bg-pink-600" @click="continueSubmit">继续投稿</button>
           <RouterLink to="/" class="px-6 py-2 border border-gray-200 text-gray-500 rounded-lg hover:bg-gray-50">返回首页</RouterLink>
         </div>
       </div>
@@ -282,17 +286,19 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { useHead } from '@unhead/vue'
 import { api } from '@/lib/api'
 import { VALIDATION_ABORT } from '@/lib/constants'
 import { useUserAuth } from '@/composables/useUserAuth'
 import { loginHref } from '@/lib/userApi'
-import { parseTtmlToRows, rowsToLrcText, splitLrcToVersions, parseLrcToRows, composeMixedLrc, rowsHaveWordTags, lyricInputPlaceholder, type LyricKind } from '@/lib/lyricLines'
+import { lyricInputPlaceholder, type LyricKind } from '@/lib/lyricLines'
+import { buildSongDataFromForm, isTtmlText, parseLyricVersions, songDataToFormState, validateSongForm } from '@/lib/songPayload'
 import LyricVersionsEditor, { type LyricVersionForm } from '@/components/common/LyricVersionsEditor.vue'
 import LyricFormatHint from '@/components/common/LyricFormatHint.vue'
 import type { Artist } from '@/lib/types'
 import ArtistTagInput from '@/components/submit/ArtistTagInput.vue'
+import AlbumPicker from '@/components/AlbumPicker.vue'
 import DurationInput from '@/components/common/DurationInput.vue'
 import BatchSubmitPanel from '@/components/submit/BatchSubmitPanel.vue'
 import VersionSubmitPanel from '@/components/submit/VersionSubmitPanel.vue'
@@ -315,6 +321,8 @@ onMounted(async () => {
   } catch (e) {
     console.error('加载艺术家/专辑数据失败', e)
   }
+  // 编辑模式：回填既有投稿（独立失败，不影响艺术家/专辑下拉）
+  if (isEditing.value) await loadDraft()
 })
 
 // ============ 投稿人身份（账号体系：取自当前登录账号） ============
@@ -365,25 +373,20 @@ function parseLyrics(silent = false) {
     if (!silent) ElMessage.warning('请先粘贴歌词内容')
     return
   }
-  // 自动识别格式：TTML → 转 LRC
-  let lrc = raw
-  if (/^<\s*tt\b/i.test(lrc) || /<p\s+begin=/i.test(lrc)) {
-    const rows = parseTtmlToRows(raw)
-    if (!rows.length) {
-      if (!silent) ElMessage.warning('TTML 解析失败，请检查格式（仅支持 clock-time 时间戳，如 00:01:02.500）')
-      return
-    }
-    lrc = rowsToLrcText(rows)
-  }
-  const versions = splitLrcToVersions(lrc, { hasRoman: hasRoman.value })
+  // 自动识别格式（TTML → 转 LRC 后拆分）；解析实现与修改弹框共用 songPayload
+  const parsed = parseLyricVersions(raw, hasRoman.value)
   // 拆分不出任何有内容的行（纯文本/空）→ 视为未解析（不设版本，提交走原样）
-  if (!versions.some(v => v.rows.length > 0)) {
-    if (!silent) ElMessage.warning('未解析出歌词行，请检查 LRC 格式')
+  if (!parsed) {
+    if (!silent) {
+      ElMessage.warning(isTtmlText(raw)
+        ? 'TTML 解析失败，请检查格式（仅支持 clock-time 时间戳，如 00:01:02.500）'
+        : '未解析出歌词行，请检查 LRC 格式')
+    }
     return
   }
   // 词级数据往返无损：以 enhanced 回填，词标签不丢，提交 payload 与落库 format 才能保持逐字
-  isWordLevel.value = versions.some(v => rowsHaveWordTags(v.rows))
-  lyricVersions.value = versions.map(v => ({ lang: v.lang, kind: v.kind, lrc: rowsToLrcText(v.rows, 'enhanced') }))
+  isWordLevel.value = parsed.wordLevel
+  lyricVersions.value = parsed.versions.map(v => ({ lang: v.lang, kind: v.kind as LyricKind, lrc: v.lrc }))
   lyricParsed.value = true
 }
 
@@ -419,27 +422,28 @@ const sessionNewArtists = computed(() => {
 const albumName = ref('')
 const albumYear = ref('')
 const albumId = ref<string | null>(null)
-const albumDropdown = ref<AlbumWithArtists[]>([])
-const albumDropdownOpen = ref(false)
+/** 沿用已有专辑时的封面/简介：修改已发布内容时原样回填，避免覆盖时把专辑简介清空 */
+const albumCover = ref('')
+const albumDesc = ref('')
 
+/** 输入专辑名：与库内专辑完全同名 → 关联该专辑；否则视为新建（清空沿用的封面/简介） */
 function onAlbumInput() {
   const q = albumName.value.trim().toLowerCase()
   // 输入与库内专辑名完全一致时自动关联 ID（同一专辑连投多首，手动打字也不会丢关联）
   const exact = q ? allAlbums.value.find(a => a.name.toLowerCase() === q) : undefined
   albumId.value = exact ? exact.id : null
-  if (!q) {
-    albumDropdown.value = []
-    albumDropdownOpen.value = false
-    return
+  // 不是库内专辑（新建专辑）→ 不继承任何既有封面/简介
+  if (!exact) {
+    albumCover.value = ''
+    albumDesc.value = ''
   }
-  albumDropdown.value = allAlbums.value.filter(a => a.name.toLowerCase().includes(q)).slice(0, 8)
-  albumDropdownOpen.value = true
 }
 
 function selectAlbum(a: AlbumWithArtists) {
   albumName.value = a.name
   albumId.value = a.id
-  albumDropdownOpen.value = false
+  albumCover.value = a.cover || ''
+  albumDesc.value = a.description || ''
   // 用该专辑的 artist_ids 填充专辑艺术家 tag，年份一并填充
   albumYear.value = a.year ? String(a.year) : ''
   const ids = a.artist_ids || []
@@ -456,6 +460,68 @@ const submitting = ref(false)
 /** 投稿模式：新歌曲 / 为已有歌曲补充版本（VersionSubmitPanel 独立处理表单与提交） */
 const submitMode = ref<'song' | 'version'>('song')
 
+// ============ 编辑既有投稿（/account/submit?edit=<投稿 id>） ============
+// 待审核 / 被拒绝的投稿与修改申请复用本页整包表单修改：字段白名单与校验与投稿同源（服务端 edit-draft），
+// 被拒绝的保存后回到待审核队列。编辑 song_version 类投稿时由 VersionSubmitPanel 接管。
+// 已发布内容的修改走用户中心弹框（ModifyPublishedDialog），不再进本页。
+const route = useRoute()
+const editId = ref(String(route.query.edit || ''))
+const isEditing = computed(() => !!editId.value)
+/** 编辑对象是「还没审核的修改申请」：保存回同一条 pending 记录，不重新发起申请 */
+const updatePendingEdit = ref(false)
+const editLoading = ref(false)
+const editMeta = ref<{ id: string; status: string; reject_reason: string; type: string } | null>(null)
+/** 补充版本类投稿（type=song_version）编辑时回填的目标歌曲与歌词原文 */
+const editVersionSong = ref<{ id: string; title: string } | null>(null)
+const editVersionLyrics = ref('')
+
+/** song_data → 表单字段（映射实现与修改弹框共用 songPayload.songDataToFormState） */
+function fillSongFromSongData(sd: any) {
+  const form = songDataToFormState(sd)
+  Object.assign(song, form.meta)
+  albumName.value = form.album.name
+  albumId.value = form.album.id
+  albumYear.value = form.album.year
+  albumCover.value = form.album.cover
+  albumDesc.value = form.album.desc
+  song.lrcText = form.lyrics
+}
+
+/** 读取投稿详情并回填表单（失败只提示，不阻塞页面其它内容） */
+async function loadDraft() {
+  editLoading.value = true
+  try {
+    const draft = await api.getSubmissionDraft(editId.value)
+    const sd: any = draft.song_data || {}
+    editMeta.value = {
+      id: draft.id,
+      status: draft.status,
+      reject_reason: draft.reject_reason || '',
+      type: sd.type || 'song',
+    }
+    // 编辑待审 / 被拒的修改申请：申请内容自带整段 LRC，直接回填（与线上当前歌词无关）
+    if (draft.mode === 'update-pending') {
+      updatePendingEdit.value = true
+      submitMode.value = 'song'
+      fillSongFromSongData(sd)
+      return
+    }
+    if (sd.type === 'song_version') {
+      // 补充版本：目标歌曲固定，歌词由面板回填
+      submitMode.value = 'version'
+      editVersionSong.value = { id: String(sd.song_id || ''), title: String(sd.song_title || sd.title || '') }
+      editVersionLyrics.value = String(sd.ttml_text || sd.lrc_text || '')
+      return
+    }
+    fillSongFromSongData(sd)
+  } catch (e: any) {
+    console.error(e)
+    ElMessage.error(e?.message || '读取投稿失败，请返回「我的投稿」重试')
+  } finally {
+    editLoading.value = false
+  }
+}
+
 /** 补充版本面板提交成功：复用同一成功页 */
 function onVersionSubmitted() {
   submitted.value = true
@@ -467,80 +533,66 @@ async function handleSubmit() {
   if (!account) return
   const name = account.name
 
-  if (!song.title.trim() || song.artists.length === 0 || !albumName.value.trim() || !song.lrcText.trim()) {
-    ElMessage.warning('请填写所有必填的歌曲字段（歌曲名/歌手/专辑/歌词）')
-    return
+  // 表单校验（必填 + 年份/曲目号格式）：与修改弹框共用同一份实现
+  const albumForm = {
+    name: albumName.value,
+    id: albumId.value,
+    year: albumYear.value,
+    cover: albumCover.value,
+    desc: albumDesc.value,
   }
-  if (albumYear.value.trim() && !/^\d{4}$/.test(albumYear.value.trim())) {
-    ElMessage.warning('专辑年份请填写 4 位数字（如 2024），或留空')
-    return
-  }
-  if (song.track.trim() && !/^\d+$/.test(song.track.trim())) {
-    ElMessage.warning('曲目号请填写正整数（如 3），或留空')
+  const invalid = validateSongForm({ meta: song, album: albumForm, lyrics: song.lrcText })
+  if (invalid) {
+    ElMessage.warning(invalid)
     return
   }
 
   // 联系方式快照：仅保留账号邮箱（供审核结果通知邮件）；其余资料在「公开资料」页自助维护
   const contactObj = { email: account.email }
 
-  // 歌词：提交前未自动拆分则静默拆分一次（兜底）；已解析 → versions + 合成 lrc_text；否则原样
+  // 歌词：未自动拆分时由 buildSongDataFromForm 兜底拆分一次；已解析则用编辑器里确认的版本。
   // TTML：原文先截留进 ttml_text（对唱/分屏/样式零丢失），降级 LRC 照常走 versions / lrc_text
-  // （注意 parseLyrics 会把 TTML 拆进多语言编辑器，故 TTML 判定必须基于原始输入、置于分支之前）
-  const rawLyrics = song.lrcText.trim()
-  let lrcText = rawLyrics
-  let ttmlText: string | undefined
-  let versions: { lang: string; kind: string; lrc: string }[] | undefined
-  const isTtml = /^<\s*tt\b/i.test(rawLyrics) || /<p\s+begin=/i.test(rawLyrics)
-  if (isTtml) {
-    ttmlText = rawLyrics
-    if (ttmlText.length > 500 * 1024) {
-      ElMessage.warning('TTML 原文超过 500KB 限制，请精简样式后重试')
-      return
-    }
-  }
-  if (!lyricParsed.value) parseLyrics(true)
-  if (lyricParsed.value && lyricVersions.value.length) {
-    const vers = lyricVersions.value
-      .filter(v => v.lrc.trim())
-      .map(v => ({ lang: v.lang?.trim() || 'zh', kind: v.kind, lrc: v.lrc.trim() }))
-    if (!vers.length) {
-      ElMessage.warning('多语言版本为空，请确认已粘贴歌词')
-      return
-    }
-    versions = vers
-    lrcText = composeMixedLrc(vers.map(v => ({ lang: v.lang, kind: v.kind as LyricKind, rows: parseLrcToRows(v.lrc) })), 'enhanced')
-  } else if (isTtml) {
-    const rows = parseTtmlToRows(rawLyrics)
-    if (!rows.length) {
-      ElMessage.warning('TTML 解析失败，请检查格式（仅支持 clock-time 时间戳，如 00:01:02.500）')
-      return
-    }
-    lrcText = rowsToLrcText(rows)
-  }
-
-  const songData = {
-    type: 'song',
-    title: song.title.trim(),
-    // 多艺术家数组（新格式，后台审核时使用）
-    artists: song.artists.slice(),
-    album_artists: song.albumArtists.slice(),
-    lyricist_arr: song.lyricists.slice(),
-    composer_arr: song.composers.slice(),
-    arranger_arr: song.arrangers.slice(),
-    album: albumName.value.trim(),
-    album_id: albumId.value,
-    year: albumYear.value.trim() || undefined,
-    // 空时长省略该键（JSON 序列化后 song_data 不含 duration），不再产生空串
-    duration: song.duration.trim() || undefined,
-    track: song.track.trim() || undefined,
-    lrc_text: lrcText,
-    ttml_text: ttmlText,
-    versions,
-    video_url: song.videoUrl.trim(),
+  let songData: ReturnType<typeof buildSongDataFromForm>
+  try {
+    songData = buildSongDataFromForm({
+      meta: song,
+      album: albumForm,
+      rawLyrics: song.lrcText,
+      versions: lyricParsed.value ? lyricVersions.value : [],
+    })
+  } catch (e: any) {
+    ElMessage.warning(e?.message || '歌词格式校验失败，请检查后重试')
+    return
   }
 
   submitting.value = true
   try {
+    // 编辑待审/被拒的修改申请：与普通投稿同一条 edit-draft 通道，保存回同一条记录
+    if (updatePendingEdit.value) {
+      const result = await api.updateSubmissionDraft(editId.value, {
+        submitter_name: name,
+        contact_value: contactObj,
+        song_data: songData,
+      })
+      submitted.value = true
+      ElMessage.success(result.mode === 'resubmitted' ? '已重新提交审核' : '申请已更新，仍在审核队列')
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
+    // 编辑既有投稿：同一套 payload → 走 edit-draft（服务端按投稿白名单校验；
+    // 被拒绝的投稿会回到待审核队列，并通知站长）
+    if (isEditing.value) {
+      await api.updateSubmissionDraft(editId.value, {
+        submitter_name: name,
+        contact_value: contactObj,
+        submitter_public_contact: false,
+        contributor_id: null,
+        song_data: songData,
+      })
+      submitted.value = true
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
     await api.submitSubmissionV2({
       submitter_name: name,
       contact_value: contactObj,
@@ -575,9 +627,9 @@ function continueSubmit() {
   hasRoman.value = false
   albumName.value = ''
   albumYear.value = ''
+  albumCover.value = ''
+  albumDesc.value = ''
   albumId.value = null
-  albumDropdown.value = []
-  albumDropdownOpen.value = false
   mode.value = 'single'
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }

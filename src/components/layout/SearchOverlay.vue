@@ -1,5 +1,5 @@
 <template>
-  <Teleport to="body">
+  <Teleport v-if="hydrated" to="body">
     <div v-if="ui.searchOpen" class="fixed inset-0 z-[9999]">
       <!-- 背景遮罩 -->
       <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" @click="ui.closeSearch()"></div>
@@ -159,6 +159,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useHydrated } from '@/composables/useHydrated'
+const hydrated = useHydrated()
 import { useDebounceFn } from '@vueuse/core'
 import { api } from '@/lib/api'
 import { highlightHtml, lrcSnippet } from '@/lib/highlight'

@@ -234,6 +234,8 @@ async function save() {
       ElMessage.success('新增文章成功')
     }
     showDialog.value = false
+    // 文章保存/发布后清 SSR 渲染缓存，公网页面即时反映（失败只 warn，不阻塞）
+    void adminApi.purgeSsrCache()
     await load()
   } catch (e: any) {
     ElMessage.error('保存失败：' + (e?.message || e))

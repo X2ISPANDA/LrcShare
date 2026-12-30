@@ -83,6 +83,8 @@
               <div class="min-w-0">
                 <div class="font-medium text-gray-800 truncate">{{ row.title }}</div>
                 <div class="text-xs text-gray-400 truncate">{{ row.artist || '未知歌手' }}</div>
+                <!-- 作者自助删除是软删：行仍在库里、status 保持原值，后台必须显式标明已下线 -->
+                <el-tag v-if="row.deleted_at" type="info" size="small" class="mt-1">作者已移入垃圾箱（前台不展示）</el-tag>
               </div>
             </div>
           </template>
@@ -148,6 +150,7 @@
                 <div class="font-medium text-gray-800 truncate">{{ row.title }}</div>
                 <div class="text-xs text-gray-400 truncate">{{ row.artist || '未知歌手' }} · {{ row.submitter_name }}</div>
                 <div class="text-xs text-gray-400 mt-0.5">{{ formatTime(row.created_at) }}</div>
+                <el-tag v-if="row.deleted_at" type="info" size="small" class="mt-1">作者已移入垃圾箱（前台不展示）</el-tag>
               </div>
             </div>
             <div class="flex flex-col items-end gap-1 flex-none">
@@ -1066,6 +1069,8 @@ async function doApprove() {
     }
     // 保存成功（新建/审核通过/编辑）后幂等补「歌曲分享」标签（已有标签自动跳过）
     await ensureMusicShareTag(cid)
+    // 清 SSR 渲染缓存，让公网页面即时反映本次新建/审核/修改（失败只 warn，不阻塞）
+    void adminApi.purgeSsrCache()
     showDialog.value = false
     await load()
   } catch (e: any) {

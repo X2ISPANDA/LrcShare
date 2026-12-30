@@ -45,7 +45,7 @@
           <RouterLink to="/account/submissions" class="text-gray-600 hover:text-pink-600">用户中心</RouterLink>
           <button class="text-gray-500 hover:text-pink-600" @click="onLogout">退出</button>
         </template>
-        <RouterLink v-else to="/login" class="text-pink-600 font-medium">登录 / 注册</RouterLink>
+        <RouterLink v-else :to="loginTarget" class="text-pink-600 font-medium">登录 / 注册</RouterLink>
       </div>
 
       <!-- 移动端汉堡按钮 -->
@@ -61,8 +61,9 @@
     </div>
   </header>
 
-  <!-- 移动端抽屉菜单 -->
-  <Teleport to="body">
+  <!-- 移动端抽屉菜单：水合后再挂载（Teleport 多根节点在 SSR 下与客户端顺序对不齐，
+       首帧不渲染可让两端结构一致；抽屉默认关闭，不影响交互与可见效果） -->
+  <Teleport v-if="hydrated" to="body">
     <div
       class="mobile-menu-overlay"
       :class="{ 'is-open': menuOpen }"
@@ -102,24 +103,28 @@
       <div class="border-t border-gray-100 mt-2 pt-2">
         <RouterLink v-if="user" to="/account/submissions" @click="menuOpen = false">用户中心</RouterLink>
         <button v-if="user" class="mobile-menu-item w-full text-left" @click="onLogout">退出登录</button>
-        <RouterLink v-else to="/login" @click="menuOpen = false">登录 / 注册</RouterLink>
+        <RouterLink v-else :to="loginTarget" @click="menuOpen = false">登录 / 注册</RouterLink>
       </div>
     </div>
   </Teleport>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUiStore } from '@/stores/ui'
 import { logoUrl } from '@/lib/imageSource'
 import { useUserAuth } from '@/composables/useUserAuth'
+import { useHydrated } from '@/composables/useHydrated'
 
 const ui = useUiStore()
 const route = useRoute()
 const router = useRouter()
+// 登录入口携带当前页，登录后回到原位置，而不是无条件进入用户中心
+const loginTarget = computed(() => ({ name: 'login' as const, query: { redirect: route.fullPath } }))
 const menuOpen = ref(false)
 const { user, init, logout } = useUserAuth()
+const hydrated = useHydrated()
 
 onMounted(() => { void init() })
 
