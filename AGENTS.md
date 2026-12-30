@@ -29,7 +29,7 @@
 | 服务器 | `lrcshare@154.219.103.25`（Ubuntu 22.04.5，Node v22.24.0，Nginx 1.18.0） |
 | 代码 | `/opt/lrcshare/app/src`（**不是 git 仓库**，拷贝部署） |
 | 业务库 | `lrcshare_prod`（容器 `lrcshare-postgres`，宿主机 `127.0.0.1:15432`；2026-12-31 由 `lrcshare_restore_p3` 改名而来，改名时的配置备份与回滚脚本在服务器 `/root/dbrename-20261231/`） |
-| 认证/REST | `lrcshare-restore-gotrue:9998`、`lrcshare-restore-postgrest:8001`（**`restart=no`，重启不自启**） |
+| 认证/REST | `lrcshare-restore-gotrue:9998`、`lrcshare-restore-postgrest:8001`（**`restart=no`，重启不自启**；由 `/opt/lrcshare/restore/phase3/compose.yml` + `compose.auth.yml` 管理，project `lrcshare-restore-p3`，启动/重建必须同时带两个 `-f` 和 `--env-file /etc/lrcshare/data.env`） |
 | 云函数 | `lrcshare-api.service` → `127.0.0.1:3000` |
 | SSR | `lrcshare-web.service` → `127.0.0.1:3100` |
 | 入口 | Nginx 80/443；内部还原前缀 `127.0.0.1:8080` |
