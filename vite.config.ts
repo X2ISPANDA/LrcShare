@@ -111,6 +111,12 @@ export default defineConfig(({ mode }) => {
     ssr: {
       noExternal: ['element-plus'],
     },
+    // 构建输出目录可由 DIST_OUT 覆盖：服务器部署时构建到 dist-<时间戳>，
+    // 产物齐全后再原子切换 dist 符号链接，避免原地重建期间 SSR 读不到模板而全站 500。
+    // vite-ssg 的 CLI 未提供 --outDir（只认 config.build.outDir），只能由环境变量注入。
+    build: {
+      outDir: process.env.DIST_OUT || 'dist',
+    },
     // vite-ssg：动态路由实体清单（构建时执行）。
     // paths 含未解析的路由模式（如 song/:id）与空串，需过滤后与实体页合并；
     // /admin 与账号相关页面为纯 SPA，排除预渲染，避免固化加载态或私有状态。
