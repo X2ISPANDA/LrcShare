@@ -1,0 +1,60 @@
+#!/bin/bash
+# ============================================================================
+# 服务器本地部署脚本（由 GitHub Actions 或手动执行）
+#   bash /opt/lrcshare/ops/deploy.sh <commit-sha>
+# 前置：源码已同步到 /opt/lrcshare/app/src（由 Actions 的 rsync 完成）
+#
+# 顺序不可调整：vite-ssg 的 `npm run build` 会清空整个 dist/，
+# 必须在其后再跑 build:client / build:server，否则 SSR 缺模板直接 500。
+# ============================================================================
+set -euo pipefail
+
+SRC=/opt/lrcshare/app/src
+PROD=/srv/lrcshare/prod
+COMMIT="${1:-unknown}"
+LOCK=/var/lock/lrcshare-deploy.lock
+
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  echo "已有部署在进行（$LOCK），退出" >&2
+  exit 1
+fi
+
+cd "$SRC"
+echo "[$(date -u +%H:%M:%S)] deploy start commit=$COMMIT"
+
+echo '--- 1/8 依赖 ---'
+npm ci --no-audit --no-fund 2>&1 | tail -3
+
+echo '--- 2/8 构建环境 ---'
+sudo -n bash /opt/lrcshare/ops/make-build-env.sh prod 2>&1 | tail -2
+sudo -n chown lrcshare:lrcshare "$SRC/.env.local"
+
+echo '--- 3/8 SSG 全量 ---'
+npm run build 2>&1 | tail -3
+echo "    页面数 $(find dist -name '*.html' | wc -l)"
+
+echo '--- 4/8 SSR client ---'
+npm run build:client 2>&1 | tail -2
+
+echo '--- 5/8 SSR server ---'
+npm run build:server 2>&1 | tail -2
+
+echo '--- 6/8 发布静态产物 ---'
+rsync -a --delete --exclude 'client/' --exclude 'server/' "$SRC/dist/" "$PROD/"
+echo "    $PROD $(du -sh "$PROD" | cut -f1) / $(find "$PROD" -name '*.html' | wc -l) html"
+
+echo '--- 7/8 版本标记 ---'
+printf '%s %s\n' "$COMMIT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | sudo -n tee /opt/lrcshare/DEPLOYED_COMMIT > /dev/null
+sudo -n chmod 644 /opt/lrcshare/DEPLOYED_COMMIT
+
+echo '--- 8/8 重启与冒烟 ---'
+sudo -n systemctl restart lrcshare-api
+sudo -n systemctl restart lrcshare-web
+sleep 7
+echo -n '    api='; sudo -n systemctl is-active lrcshare-api
+echo -n '    web='; sudo -n systemctl is-active lrcshare-web
+curl -s -o /tmp/_deploy_home.html -w '    home=%{http_code} ' --max-time 30 http://127.0.0.1:3100/
+echo "bytes=$(wc -c < /tmp/_deploy_home.html) 空态=$(grep -c '暂无艺术家' /tmp/_deploy_home.html || true)"
+
+echo "[$(date -u +%H:%M:%S)] deploy done"

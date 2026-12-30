@@ -108,7 +108,9 @@ fi
 VERSION_LABEL="未标记"
 VERSION_COMMIT=null
 if [ -r "$COMMIT_FILE" ]; then
-  first=$(head -c 64 "$COMMIT_FILE" | tr -d '[:space:]' | head -c 40)
+  # 与 status.mjs 口径保持一致：文件内容可能是「commit 时间」或纯 commit，
+  # 取首个空白分隔的 token；不能用 tr -d '[:space:]'（会把 commit 与时间拼在一起导致识别失败）
+  first=$(head -n1 "$COMMIT_FILE" 2>/dev/null | awk '{print $1}' | head -c 40)
   if printf '%s' "$first" | grep -qiE '^[0-9a-f]{7,40}$'; then
     VERSION_COMMIT="\"$(printf '%s' "$first" | cut -c1-7)\""
     VERSION_LABEL="v4 · $(printf '%s' "$first" | cut -c1-7)"
