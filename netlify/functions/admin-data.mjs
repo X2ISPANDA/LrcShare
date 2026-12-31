@@ -106,9 +106,31 @@ function encodeInValue(value) {
   return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 }
 
-/** 把前端传来的过滤条件拼成 PostgREST 查询参数（列名已校验为标识符） */
+/** 进 and(...) 组的值：PostgREST 用逗号分隔各分支，值里含逗号/括号/引号/空格必须加引号 */
+function encodeAndValue(value) {
+  const text = String(value)
+  if (!/[",()\\\s]/.test(text)) return text
+  return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
+/**
+ * 把前端传来的过滤条件拼成 PostgREST 查询参数（列名已校验为标识符）。
+ *
+ * 同列多条件必须进 and(...)：PostgREST 的查询串里同名列只能出现一次，
+ * 直接赋值会让后一条覆盖前一条——时间区间 gte+lte 会悄悄只剩一半条件，而且不报错。
+ * in / is 与其它算子同列混用时直接拒绝：这两种写法的值与分组逗号/嵌套规则冲突，
+ * 宁可明确报错，也不赌解析结果。
+ */
 function applyFilters(query, filters) {
   if (!Array.isArray(filters)) return
+  /** 列 → 该列的条件（scalar 保留原值，in/is 直接存拼好的片段） */
+  const byColumn = new Map()
+  const push = (column, cond) => {
+    const list = byColumn.get(column)
+    if (list) list.push(cond)
+    else byColumn.set(column, [cond])
+  }
+
   for (const filter of filters) {
     if (!filter || typeof filter !== 'object') continue
     const column = assertIdent(filter.column, '过滤列')
@@ -125,7 +147,7 @@ function applyFilters(query, filters) {
           throw badRequest(`in(${column}) 只接受字符串/数字/布尔`)
         }
       }
-      query[column] = `in.(${values.map(encodeInValue).join(',')})`
+      push(column, { op, value, fragment: `in.(${values.map(encodeInValue).join(',')})` })
       continue
     }
 
@@ -134,15 +156,31 @@ function applyFilters(query, filters) {
       if (value !== null && value !== true && value !== false) {
         throw badRequest(`is(${column}) 只接受 null / true / false`)
       }
-      query[column] = `is.${value === null ? 'null' : String(value)}`
+      push(column, { op, value, fragment: `is.${value === null ? 'null' : String(value)}` })
       continue
     }
 
     const value = filter.value
     if (value === null || value === undefined) throw badRequest(`${op}(${column}) 的取值不能为空`)
     if (typeof value === 'object') throw badRequest(`${op}(${column}) 只接受标量值`)
-    query[column] = `${op}.${String(value)}`
+    push(column, { op, value })
   }
+
+  const andParts = []
+  for (const [column, conditions] of byColumn) {
+    if (conditions.length === 1) {
+      const [only] = conditions
+      query[column] = only.fragment || `${only.op}.${String(only.value)}`
+      continue
+    }
+    for (const cond of conditions) {
+      if (cond.fragment) {
+        throw badRequest(`同列多条件不能与 in / is 混用：${column}（请拆成多次查询或改用 eq）`)
+      }
+      andParts.push(`${column}.${cond.op}.${encodeAndValue(cond.value)}`)
+    }
+  }
+  if (andParts.length) query.and = `(${andParts.join(',')})`
 }
 
 /** 排序：后台只按单列排序，多列时按 PostgREST 的逗号写法拼在一起 */
@@ -202,6 +240,12 @@ function preferHeader({ count, returning }) {
   return parts.join(',')
 }
 
+/** 写入回传行时的列裁剪（与 supabase-js 的 `.update(x).select('id')` 同义；缺省取全列） */
+function selectColumnsOf(body) {
+  const select = typeof body.select === 'string' ? body.select.trim() : ''
+  return select || '*'
+}
+
 async function handleSelect(body) {
   const query = {}
   applyFilters(query, body.filters)
@@ -222,12 +266,14 @@ async function handleSelect(body) {
 
 async function handleInsert(body) {
   const rows = assertRows(body.rows, { multiple: true })
+  const returning = body.returning === true
   const { data } = await supabaseRest(assertTable(body.table), {
     method: 'POST',
+    query: returning ? { select: selectColumnsOf(body) } : {},
     body: rows,
-    prefer: preferHeader({ returning: body.returning === true }),
+    prefer: preferHeader({ returning }),
   })
-  return { data: body.returning === true ? (data ?? []) : null, count: null }
+  return { data: returning ? (data ?? []) : null, count: null }
 }
 
 async function handleUpdate(body) {
@@ -235,13 +281,15 @@ async function handleUpdate(body) {
   applyFilters(query, body.filters)
   // 无条件更新会改全表：后台所有 update 都带主键/状态条件，这里强制要求
   if (!Object.keys(query).length) throw badRequest('更新必须带过滤条件，拒绝全表更新')
+  const returning = body.returning === true
+  if (returning) query.select = selectColumnsOf(body)
   const { data } = await supabaseRest(assertTable(body.table), {
     method: 'PATCH',
     query,
     body: assertRows(body.rows, { multiple: false }),
-    prefer: preferHeader({ returning: body.returning === true }),
+    prefer: preferHeader({ returning }),
   })
-  return { data: body.returning === true ? (data ?? []) : null, count: null }
+  return { data: returning ? (data ?? []) : null, count: null }
 }
 
 async function handleDelete(body) {
@@ -265,13 +313,16 @@ async function handleUpsert(body) {
     for (const key of Object.keys(row)) assertIdent(key, '写入字段')
   }
   const onConflict = assertIdent(body.onConflict, 'onConflict')
+  const returning = body.returning === true
+  const query = { on_conflict: onConflict }
+  if (returning) query.select = selectColumnsOf(body)
   const { data } = await supabaseRest(assertTable(body.table), {
     method: 'POST',
-    query: { on_conflict: onConflict },
+    query,
     body: rows,
-    prefer: `resolution=merge-duplicates,${preferHeader({ returning: body.returning === true })}`,
+    prefer: `resolution=merge-duplicates,${preferHeader({ returning })}`,
   })
-  return { data: body.returning === true ? (data ?? []) : null, count: null }
+  return { data: returning ? (data ?? []) : null, count: null }
 }
 
 async function handleRpc(body) {

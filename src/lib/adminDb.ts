@@ -69,6 +69,8 @@ class AdminQuery<TRow = any> implements PromiseLike<AdminResult> {
   private filters: Filter[] = []
   private orders: Order[] = []
   private rangeBounds: [number, number] | null = null
+  /** limit(0) 等「必然没有数据」的查询：不发请求，直接回空结果 */
+  private emptyResult = false
   private rows: unknown = null
   private onConflict = ''
   private fn = ''
@@ -85,6 +87,11 @@ class AdminQuery<TRow = any> implements PromiseLike<AdminResult> {
       this.returning = true
       if (columns && columns !== '*') this.selectColumns = columns
       return this
+    }
+    // rpc 的返回列由库端函数的 RETURNS TABLE 决定，PostgREST 不接受对 rpc 结果做列裁剪。
+    // 以前这里会把 mode 重置成 select，table 是空串 → 400「后台不允许访问该表：」，错误完全误导。
+    if (this.mode === 'rpc') {
+      throw new Error('adminDb：rpc 结果不支持 select() 列裁剪，请去掉 .select()，或在调用方自行裁剪字段')
     }
     this.mode = 'select'
     this.selectColumns = columns || '*'
@@ -140,7 +147,13 @@ class AdminQuery<TRow = any> implements PromiseLike<AdminResult> {
 
   limit(size: number): this {
     const from = this.rangeBounds?.[0] ?? 0
-    this.rangeBounds = [from, from + Math.max(0, size) - 1]
+    if (size <= 0) {
+      // range(from, from-1) 会被服务端判定为非法区间（400）；limit(0) 的语义是「不取数据」
+      this.emptyResult = true
+      this.rangeBounds = null
+      return this
+    }
+    this.rangeBounds = [from, from + size - 1]
     return this
   }
 
@@ -178,6 +191,7 @@ class AdminQuery<TRow = any> implements PromiseLike<AdminResult> {
   }
 
   private async execute(): Promise<AdminResult> {
+    if (this.emptyResult) return { data: [], error: null, count: this.count === 'exact' ? 0 : null }
     const payload: Record<string, unknown> = { op: this.mode }
     if (this.mode === 'rpc') {
       payload.fn = this.fn

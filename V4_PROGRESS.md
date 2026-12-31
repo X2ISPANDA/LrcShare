@@ -1874,3 +1874,33 @@ E2E 清单结果：
 **文档**：`运维手册.md` 10.2 新增三行（撤回唯一实现 / 版本归属判定 / 撤回后写回原歌）；本节；changelog。
 
 **未提交、未推送。**
+
+---
+
+### 2027-01-01 · 后台数据面四项语义陷阱（全站审核 F2）
+
+**背景**
+`src/lib/adminDb.ts` + `netlify/functions/admin-data.mjs` 是后台唯一读写通道。F2 的四个坑都属于「不报错、结果悄悄不对」：
+① 服务端 `applyFilters` 用 `query[column] = ...` 直接赋值，同列两条条件（时间区间 `gte` + `lte`）后者覆盖前者；
+② 客户端 `rpc()` 之后再调 `.select()` 会把 `mode` 重置成 `select`，`table` 是空串 → 400「后台不允许访问该表：」，报错完全误导；
+③ `limit(0)` 算成 `range(0, -1)`，服务端判非法区间直接 400；
+④ 写入带 `.select('id')` 时服务端忽略 `body.select`，回传整行。
+
+**改了什么**
+- `admin-data.mjs#applyFilters`：改为**按列聚合**。单列单条件输出保持原格式（`eq.x` / `in.(...)` / `is.null`，零回归）；同列多条件拼进 `and=(col.gte.x,col.lte.y)`，多列的多条件合并进同一个 `and(...)`；进 `and` 的值经新增 `encodeAndValue` 转义（含逗号/括号/引号/空白时加引号）。同列把 `in` 或 `is` 与其它算子混用 → 400（二者与分组逗号/嵌套规则冲突，不赌解析）。
+- `admin-data.mjs`：新增 `selectColumnsOf(body)`；`handleInsert` / `handleUpdate` / `handleUpsert` 在 `returning` 时把 `select` 带进查询（缺省 `*`）。`handleDelete` 不改：旧版 PostgREST 对 DELETE 的 `select` 支持不一致，且当前无调用方。
+- `adminDb.ts#select()`：`mode === 'rpc'` 时**直接抛错**（「rpc 结果不支持列裁剪」），不再静默把 mode 改成 select。
+- `adminDb.ts#limit()`：`size <= 0` 记 `emptyResult` 并清空 range；`execute()` 开头直接返回 `{ data: [], error: null, count: count === 'exact' ? 0 : null }`，不发请求。
+
+**验证（已做）**
+- `node --check netlify/functions/admin-data.mjs` 通过；`npm run type-check` 通过。
+- 代码级核对：`handleUpdate` 的「必须带过滤条件」判断读 `Object.keys(query)`，`and` 同样是 query 的 key，不会被绕过；单条件分支的输出格式与改前一致。
+
+**未覆盖（原因 + 风险）**
+- `and=(...)` 与顶层单列参数混用的行为**未在真库验证**（本机 15432 隧道不通）。风险＝若目标 PostgREST 版本不接受该写法，同列区间查询会 400；现有调用方只用单条件，故线上行为不变。
+- 同列 `in` 混用改 400、`rpc().select()` 改抛错属**语义收紧**：`adminApi.ts`、`lyricLines.ts`、`views/**` 逐个查过无一处命中，但未做运行时验证。
+- 写入的 `select` 依赖 PostgREST 的 `select=` 查询参数，回传列是否真的被裁剪未实测。
+
+**文档**：本节；`.trae/交接说明-V4复审-2027-01-01.md` §1/§2/§3/§6 已同步。F2 内部修复，用户不可感知，未进 `changelog`。
+
+**未提交、未推送。**
