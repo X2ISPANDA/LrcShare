@@ -90,13 +90,31 @@ function loadOpenApi() {
   return openApiModule
 }
 
-function readBody(req) {
+function readBody(req, maxBytes = 8 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     /** @type {Buffer[]} */
     const chunks = []
-    req.on('data', chunk => chunks.push(chunk))
-    req.on('end', () => resolve(Buffer.concat(chunks)))
-    req.on('error', reject)
+    let total = 0
+    let rejected = false
+    req.on('data', chunk => {
+      if (rejected) return
+      total += chunk.length
+      if (total > maxBytes) {
+        // 超限后不再往内存里堆（继续 drain 让 413 能正常写回）
+        rejected = true
+        const error = new Error('请求内容过大')
+        error.status = 413
+        reject(error)
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (!rejected) resolve(Buffer.concat(chunks))
+    })
+    req.on('error', error => {
+      if (!rejected) reject(error)
+    })
   })
 }
 
@@ -159,10 +177,15 @@ const server = http.createServer(async (req, res) => {
     const response = await handler(toWebRequest(req, body))
     await writeWebResponse(res, response)
   } catch (error) {
+    const status = Number(error?.status) || 500
     console.error(`[server] ${req.method} ${pathname} -> ${fnName || 'unmatched'} failed:`, error?.stack || error?.message || error)
     if (!res.headersSent) {
-      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
-      res.end(JSON.stringify({ success: false, code: 'INTERNAL_ERROR', error: '函数执行失败' }))
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+      res.end(JSON.stringify({
+        success: false,
+        code: status === 413 ? 'PAYLOAD_TOO_LARGE' : 'INTERNAL_ERROR',
+        error: status === 413 ? '请求内容过大' : '函数执行失败',
+      }))
     } else {
       res.end()
     }

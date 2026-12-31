@@ -156,17 +156,11 @@ async function rpcService(fn, body) {
 /**
  * 配额闸门。
  * 记账（含用量日志）在库里一次完成，返回 { allowed, reason, used, limit, minute_used, minute_limit, retry_after }。
- * 数据库不可用时返回 null 表示本请求不判配额：此时核心的鉴权快照同样回源失败并 fail-closed，
- * 不会出现"绕过配额还能访问数据"的窗口；宁可少一层限制，也不要让整个 API 500。
+ * 记账 RPC 失败一律 fail-closed：抛错由调用方回 503，不出现「库挂了就无配额通行」的窗口。
  */
 async function consumeQuota(keyHash, ip) {
   if (!SERVICE_KEY) return null
-  try {
-    return await rpcService('consume_api_quota', { p_key_hash: keyHash, p_ip: ip })
-  } catch (error) {
-    console.error('[open-api] consume_api_quota failed, quota skipped for this request:', error.message)
-    return null
-  }
+  return rpcService('consume_api_quota', { p_key_hash: keyHash, p_ip: ip })
 }
 
 /** 鉴权未通过的请求只入账不打配额（log_api_usage 内部会把非 64 位十六进制归一成 'none'） */
@@ -241,7 +235,17 @@ async function handleV1(request) {
   }
 
   const keyHash = await sha256Hex(apiKey)
-  const quota = await consumeQuota(keyHash, ip)
+  let quota = null
+  try {
+    quota = await consumeQuota(keyHash, ip)
+  } catch (error) {
+    // fail-closed：配额/记账不可用时拒绝放行，避免数据库故障期出现无配额窗口
+    console.error('[open-api] consume_api_quota failed, request rejected:', error.message)
+    return jsonResponse(503, {
+      code: 503,
+      message: 'quota service temporarily unavailable, retry later',
+    }, { 'Retry-After': '30' })
+  }
 
   // unknown_key（不存在 / 已封禁）不在这里改语义，交给核心返回它原本的 401 / 403
   if (quota && !quota.allowed && quota.reason !== 'unknown_key') {
@@ -305,6 +309,16 @@ function jwtClaims(token) {
  * 口径与数据库 RLS 完全一致：`is_admin()` = `auth.jwt() -> 'app_metadata' ->> 'role' = 'admin'`。
  * 线上管理员 raw_app_meta_data 为 {"role":"admin",...}，登录签发的 access_token 自带该声明。
  */
+/** 常数时间比较：避免 === 在长度/前缀不同时短路带来的时序差异（令牌不落日志，仅此一处比较） */
+function safeEqual(a, b) {
+  const left = String(a || '')
+  const right = String(b || '')
+  if (left.length !== right.length) return false
+  let diff = 0
+  for (let i = 0; i < left.length; i++) diff |= left.charCodeAt(i) ^ right.charCodeAt(i)
+  return diff === 0
+}
+
 async function handleInternal(request, url) {
   // CORS 预检必须最先放行：预检请求按规范不带 Authorization，若先鉴权会回 401，
   // 浏览器判定预检失败，前端只看到 "Failed to fetch"。交回核心统一回 204 + corsHeaders()。
@@ -315,9 +329,11 @@ async function handleInternal(request, url) {
   // 不进浏览器、不进前端包）；令牌未配置时本分支完全不生效，行为与改动前一致。
   const internalToken = String(process.env.INTERNAL_ADMIN_TOKEN || '').trim()
   const presentedToken = request.headers.get('x-internal-admin-token') || ''
-  if (internalToken && presentedToken === internalToken) {
+  if (internalToken && safeEqual(presentedToken, internalToken)) {
     if (url.pathname === '/internal/usage' && request.method === 'POST') return handleUsage(request)
     if (url.pathname === '/internal/refresh-keys' || url.pathname === '/internal/refresh-ips') {
+      // 只接受 POST：允许 GET 会让「点开一个链接」就能把全站鉴权快照打回源
+      if (request.method !== 'POST') return jsonResponse(405, { code: 405, message: 'method not allowed' })
       // 与核心 handleRefreshKeys / handleRefreshIps 同一效果：删掉鉴权快照，
       // 下一次 /v1 请求回源重建（封禁/启用立即生效，不必等 1h TTL）。
       if (env.API_KV) await env.API_KV.delete(AUTH_SNAPSHOT_KV_KEY)

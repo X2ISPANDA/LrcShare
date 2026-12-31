@@ -362,9 +362,10 @@ const server = http.createServer(async (req, res) => {
     const html = await renderPage(pathname + search)
     sendHtml(res, req.method, html)
   } catch (e) {
+    // 细节只进服务端日志：错误信息可能含内部路径/数据片段，不回给浏览器
     console.error(`[ssr] ${pathname} 渲染失败：`, e)
     res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' })
-    res.end(`SSR 渲染失败：${e?.message || e}`)
+    res.end('SSR 渲染失败，请稍后重试')
   }
 })
 

@@ -10,16 +10,15 @@
  *   服务端抓取外链图片 → 校验为图片/≤10MB → 按内容 SHA-256 寻址上传 OSS
  *   （同图只存一份，已存在则秒回不重复上传）。密钥只存在于函数环境变量，浏览器不可见。
  *
- * 鉴权：与 mailer 同一套管理员 JWT 校验（公开注册已关闭，能通过的仅管理员）。
+ * 鉴权：与 mailer 同一套管理员鉴权（`_lib/admin-guard.mjs`：Better Auth 会话 + auth_user.is_owner）。
  *      匿名投稿链路不调用本函数，防止陌生人刷 OSS 流量。
  *
  * 所需 Netlify 环境变量：
- *   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY   管理员 JWT 校验
  *   OSS_REGION / OSS_BUCKET / OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET
  */
 import { backupImage, isAliyunOssUrl } from './_lib/oss.mjs'
 
-// 管理端鉴权统一到 _lib/admin-guard.mjs（唯一实现：Supabase JWT + app_metadata.role === 'admin'）
+// 管理端鉴权统一到 _lib/admin-guard.mjs（唯一实现：Better Auth 会话 + identity.auth_user.is_owner）
 import { assertAdmin } from './_lib/admin-guard.mjs'
 
 function json(status, body) {

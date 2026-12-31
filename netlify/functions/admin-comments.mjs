@@ -4,7 +4,7 @@
  */
 import { assertSupabaseAdmin } from './admin-auth-users.mjs'
 import { attachProfiles, normalizeCommentError, normalizeThreadPath, parseUuid, rest } from './_lib/comments-store.mjs'
-import { handleUserError, json, readJsonBody, userHandler } from './_lib/user-http.mjs'
+import { assertSameOrigin, handleUserError, json, readJsonBody, userHandler } from './_lib/user-http.mjs'
 
 /** 前端分页需要一次取够数据，上限放宽到 500；批量操作单次最多 200 条。 */
 const LIST_LIMIT_MAX = 500
@@ -29,6 +29,8 @@ function parseTime(value, label) {
 export default userHandler(async request => {
   if (request.method !== 'POST') return json({ success: false, error: 'Method not allowed' }, 405)
   try {
+    // Cookie 鉴权必须配合来源校验：跨站请求可以带 Cookie 发 POST，令牌不在请求体里
+    assertSameOrigin(request)
     if (!await assertSupabaseAdmin(request)) {
       return json({ success: false, code: 'FORBIDDEN', error: '需要管理员权限' }, 403)
     }

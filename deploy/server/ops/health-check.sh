@@ -82,6 +82,14 @@ read -r DB_MS DB_OK <<<"$(probe docker exec lrcshare-postgres psql -U postgres -
 [ "$API_OK" = "1" ] || FAILS+=("接口 /api/status 无响应")
 [ "$DB_OK" = "1" ] || FAILS+=("数据库探测失败（${DB_NAME}）")
 
+# ---- gotrue / postgrest 的 HTTP 探针 ----
+# 这两个是 restart=no 的手工容器：docker 显示 running 也可能进程已坏，必须真发一次请求。
+# 只进 FAILS 与日志，不改 status.json 的字段契约（那里的 rest 仍以数据库连通性为准）。
+read -r AUTH_MS AUTH_OK <<<"$(probe curl -fsS -m 3 -o /dev/null http://127.0.0.1:9998/health)"
+read -r REST_MS REST_OK <<<"$(probe curl -fsS -m 3 -o /dev/null http://127.0.0.1:8001/")"
+[ "$AUTH_OK" = "1" ] || FAILS+=("鉴权服务 9998 无响应（restart=no，需手工拉起）")
+[ "$REST_OK" = "1" ] || FAILS+=("数据接口 8001 无响应（restart=no，需手工拉起）")
+
 # ---- 备份 ----
 BACKUP_HOURS=""
 BACKUP_OK=false

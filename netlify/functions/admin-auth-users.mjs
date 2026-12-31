@@ -4,7 +4,7 @@
  * 不返回密码、会话、连接串或完整账号目录。
  */
 import { getAuthPool } from './_lib/auth-db.mjs'
-import { readJsonBody, json, userHandler } from './_lib/user-http.mjs'
+import { assertSameOrigin, readJsonBody, json, userHandler } from './_lib/user-http.mjs'
 
 // 鉴权唯一实现见 _lib/admin-guard.mjs。
 // 沿用旧导出名：调用方（admin-accounts.mjs、admin-comments.mjs）拿到的是
@@ -18,6 +18,8 @@ export const assertSupabaseAdmin = getAdminUser
 export default userHandler(async request => {
   if (request.method !== 'POST') return json({ success: false, error: 'Method not allowed' }, 405)
   try {
+    // Cookie 鉴权必须配合来源校验：跨站请求可以带 Cookie 发 POST，令牌不在请求体里
+    assertSameOrigin(request)
     if (!await assertSupabaseAdmin(request)) {
       return json({ success: false, code: 'FORBIDDEN', error: '需要管理员权限' }, 403)
     }

@@ -20,6 +20,7 @@ import { applyContentUpdate, publishSubmission, recallSubmission, setArtifactsVi
 
 // 管理端鉴权统一到 _lib/admin-guard.mjs（唯一实现：Supabase JWT + app_metadata.role === 'admin'）
 import { assertAdmin } from './_lib/admin-guard.mjs'
+import { assertSameOrigin } from './_lib/user-http.mjs'
 
 /** CORS 与 admin-cache-purge 同口径：反射回显仅限本站及子域 */
 const ALLOWED_ORIGIN = /^https:\/\/([a-z0-9-]+\.)*lrcshare\.com$/
@@ -52,6 +53,12 @@ async function loadSubmission(id) {
 export default async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(req) })
   if (req.method !== 'POST') return json(req, 405, { success: false, error: 'Method not allowed' })
+  // Cookie 鉴权必须配合来源校验：跨站请求可以带 Cookie 发 POST，令牌不在请求体里
+  try {
+    assertSameOrigin(req)
+  } catch (error) {
+    return json(req, error?.status || 403, { success: false, error: error?.message || '请求来源不受信任' })
+  }
   if (!(await assertAdmin(req))) {
     return json(req, 401, { success: false, error: '未授权：请登录管理后台后使用' })
   }

@@ -26,6 +26,17 @@
                 <div class="text-xs text-gray-400">{{ row.status }} · {{ row.emailVerified ? '邮箱已验证' : '邮箱未验证' }}</div>
               </template>
             </el-table-column>
+            <el-table-column label="状态" width="110">
+              <template #default="{ row }">
+                <el-button
+                  size="small"
+                  plain
+                  :type="row.status === 'disabled' ? 'success' : 'danger'"
+                  :disabled="row.is_owner"
+                  @click="toggleStatus(row as AdminAccount)"
+                >{{ row.status === 'disabled' ? '启用' : '停用' }}</el-button>
+              </template>
+            </el-table-column>
             <el-table-column label="贡献标签" min-width="240">
               <template #default="{ row }">
                 <div class="flex flex-wrap gap-1 mb-1">
@@ -74,6 +85,15 @@
                 <div class="flex items-center gap-2">
                   站长
                   <el-switch :model-value="row.is_owner" @change="value => update(row as AdminAccount, { is_owner: value })" />
+                </div>
+                <div class="flex items-center gap-2">
+                  账号状态
+                  <el-tag size="small" :type="row.status === 'disabled' ? 'info' : 'success'">
+                    {{ row.status === 'disabled' ? '已停用' : '正常' }}
+                  </el-tag>
+                  <el-button size="small" :disabled="row.is_owner" @click="toggleStatus(row as AdminAccount)">
+                    {{ row.status === 'disabled' ? '启用' : '停用' }}
+                  </el-button>
                 </div>
               </div>
               <div class="mt-2">
@@ -543,6 +563,28 @@ async function update(row: AdminAccount, patch: Record<string, unknown>) {
     ElMessage.error(e instanceof Error ? e.message : '更新失败')
     await load()
   }
+}
+
+/**
+ * 停用 / 启用账号。
+ * 停用只改 auth_user.status：账号仍能登录和浏览，但服务端写接口（requireVerifiedUser）一律拒绝。
+ * 站长账号在按钮上就禁用：停用站长会让后台失去可操作的管理员。
+ */
+async function toggleStatus(row: AdminAccount) {
+  const next = row.status === 'disabled' ? 'active' : 'disabled'
+  const verb = next === 'disabled' ? '停用' : '启用'
+  try {
+    await ElMessageBox.confirm(
+      next === 'disabled'
+        ? `停用后「${row.name}」仍可登录与浏览，但无法再投稿、修改、评论等写操作。确定停用？`
+        : `启用后「${row.name}」恢复全部写操作。确定启用？`,
+      `${verb}账号`,
+      { type: 'warning', confirmButtonText: verb, cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  await update(row, { status: next })
 }
 
 function editTags(row: AdminAccount) {

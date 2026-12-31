@@ -6,7 +6,7 @@
  */
 import { getAuthPool } from './_lib/auth-db.mjs'
 import { assertSupabaseAdmin } from './admin-auth-users.mjs'
-import { handleUserError, json, readJsonBody, userHandler } from './_lib/user-http.mjs'
+import { assertSameOrigin, handleUserError, json, readJsonBody, userHandler } from './_lib/user-http.mjs'
 import { validateContact } from './_lib/contact-value.mjs'
 import { invalidatePublicProfiles } from './_lib/comments-store.mjs'
 import {
@@ -43,6 +43,8 @@ function buildInviteUrl(rawToken) {
 export default userHandler(async request => {
   if (request.method !== 'POST') return json({ success: false, error: 'Method not allowed' }, 405)
   try {
+    // Cookie 鉴权必须配合来源校验：跨站请求可以带 Cookie 发 POST，令牌不在请求体里
+    assertSameOrigin(request)
     const adminUser = await assertSupabaseAdmin(request)
     if (!adminUser) {
       return json({ success: false, code: 'FORBIDDEN', error: '需要管理员权限' }, 403)
@@ -344,16 +346,32 @@ export default userHandler(async request => {
       if (show !== undefined && typeof show !== 'boolean') return json({ success: false, error: '目录开关无效' }, 400)
       if (owner !== undefined && typeof owner !== 'boolean') return json({ success: false, error: '站长标识无效' }, 400)
 
+      // 停用/启用：停用后该账号仍能登录与浏览，但所有写接口在 requireVerifiedUser 处被拒
+      const status = body.status
+      if (status !== undefined && status !== 'active' && status !== 'disabled') {
+        return json({ success: false, error: '账号状态只能是 active / disabled' }, 400)
+      }
+      if (status !== undefined) {
+        if (adminUser?.id === id) return json({ success: false, error: '不能停用自己的账号' }, 400)
+        const target = await pool.query('SELECT is_owner FROM auth_user WHERE id = $1', [id])
+        if (!target.rowCount) return json({ success: false, error: '账号不存在' }, 404)
+        // 站长之间互停会让后台无人可用：要停先取消站长标识
+        if (target.rows[0].is_owner && status === 'disabled') {
+          return json({ success: false, error: '对方是站长，请先取消站长标识再停用' }, 400)
+        }
+      }
+
       const result = await pool.query(
         `UPDATE auth_user
             SET tags = COALESCE($2::text[], tags),
                 show_in_contributors = COALESCE($3, show_in_contributors),
                 is_owner = COALESCE($4, is_owner),
                 contributor_legacy_id = CASE WHEN $5::boolean THEN $6 ELSE contributor_legacy_id END,
+                status = COALESCE($7, status),
                 "updatedAt" = now()
           WHERE id = $1
-          RETURNING id, name, tags, is_owner, show_in_contributors, contributor_legacy_id`,
-        [id, tags, show, owner, Object.prototype.hasOwnProperty.call(body, 'contributor_legacy_id'), legacyId],
+          RETURNING id, name, tags, is_owner, show_in_contributors, contributor_legacy_id, status`,
+        [id, tags, show, owner, Object.prototype.hasOwnProperty.call(body, 'contributor_legacy_id'), legacyId, status ?? null],
       )
       if (!result.rowCount) return json({ success: false, error: '账号不存在' }, 404)
       // tags / is_owner / show_in_contributors 影响公开目录与下拉缓存，需失效

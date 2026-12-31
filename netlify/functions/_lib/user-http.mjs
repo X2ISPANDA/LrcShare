@@ -1,5 +1,6 @@
 /** 用户业务函数共用的请求解析、Origin 校验和会话守卫。 */
 import { getAuthSession } from './auth.mjs'
+import { getAuthPool } from './auth-db.mjs'
 
 export function json(data, status = 200, extraHeaders = {}) {
   return Response.json(data, {
@@ -28,6 +29,31 @@ export function assertSameOrigin(request) {
   }
 }
 
+/**
+ * 流式读取文本并卡上限：超过上限立刻停止入内存（不做「先全量读完再比字节」，
+ * 否则 4MB 的 body 会先完整驻留内存才被拒绝）。
+ */
+async function readTextWithLimit(request, maxBytes) {
+  const reader = request.body?.getReader?.()
+  if (!reader) return await request.text()
+  const decoder = new TextDecoder()
+  let text = ''
+  let total = 0
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > maxBytes) {
+      try { await reader.cancel() } catch { /* 取消失败不影响拒绝 */ }
+      const error = new Error('请求内容过大')
+      error.status = 413
+      throw error
+    }
+    text += decoder.decode(value, { stream: true })
+  }
+  return text + decoder.decode()
+}
+
 export async function readJsonBody(request, maxBytes = 2 * 1024 * 1024) {
   const contentType = request.headers.get('content-type') || ''
   if (!contentType.toLowerCase().includes('application/json')) {
@@ -41,7 +67,7 @@ export async function readJsonBody(request, maxBytes = 2 * 1024 * 1024) {
     error.status = 413
     throw error
   }
-  const text = await request.text()
+  const text = await readTextWithLimit(request, maxBytes)
   if (new TextEncoder().encode(text).byteLength > maxBytes) {
     const error = new Error('请求内容过大')
     error.status = 413
@@ -57,6 +83,29 @@ export async function readJsonBody(request, maxBytes = 2 * 1024 * 1024) {
   }
 }
 
+/**
+ * 停用账号不得再写任何用户数据。
+ *
+ * 口径与 `_lib/admin-guard.mjs` 一致：`identity.auth_user.status = 'disabled'`。
+ * Better Auth 的会话在停用后依然有效（停用只改库里的 status），所以必须在写路径上查一次库；
+ * 查库失败或账号已不存在一律 fail-closed，不放行。
+ */
+async function assertAccountActive(accountId) {
+  const result = await getAuthPool().query('SELECT status FROM auth_user WHERE id = $1', [accountId])
+  if (!result.rowCount) {
+    const error = new Error('账号不存在，请重新登录')
+    error.status = 401
+    error.code = 'UNAUTHORIZED'
+    throw error
+  }
+  if (result.rows[0].status === 'disabled') {
+    const error = new Error('账号已被停用，如有疑问请联系站长')
+    error.status = 403
+    error.code = 'ACCOUNT_DISABLED'
+    throw error
+  }
+}
+
 export async function requireVerifiedUser(request, {
   requireEmail = true,
   emailMessage = '请先验证邮箱后再投稿',
@@ -68,6 +117,7 @@ export async function requireVerifiedUser(request, {
     error.code = 'UNAUTHORIZED'
     throw error
   }
+  await assertAccountActive(session.user.id)
   if (requireEmail && !session.user.emailVerified) {
     const error = new Error(emailMessage)
     error.status = 403

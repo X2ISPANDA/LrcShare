@@ -191,7 +191,7 @@ class AdminQuery<TRow = any> implements PromiseLike<AdminResult> {
   }
 
   private async execute(): Promise<AdminResult> {
-    if (this.emptyResult) return { data: [], error: null, count: this.count === 'exact' ? 0 : null }
+    if (this.emptyResult) return { data: [], error: null, count: null }
     const payload: Record<string, unknown> = { op: this.mode }
     if (this.mode === 'rpc') {
       payload.fn = this.fn

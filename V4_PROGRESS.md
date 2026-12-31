@@ -1790,7 +1790,7 @@ E2E 清单结果：
 
 **文档**：`sql/59`（头部即文档）、`运维手册.md` 7.3、`src/data/changelog.ts` + `CHANGELOG.md`、本节。
 
-**未提交、未部署、未在生产执行 SQL。**
+**已提交 `86c4c61`；SQL 已在生产执行（见本节上文）；未推送、未部署。**
 
 ---
 
@@ -1873,7 +1873,7 @@ E2E 清单结果：
 
 **文档**：`运维手册.md` 10.2 新增三行（撤回唯一实现 / 版本归属判定 / 撤回后写回原歌）；本节；changelog。
 
-**未提交、未推送。**
+**已提交 `0301bb5`；未推送、未部署。**
 
 ---
 
@@ -1903,4 +1903,44 @@ E2E 清单结果：
 
 **文档**：本节；`.trae/交接说明-V4复审-2027-01-01.md` §1/§2/§3/§6 已同步。F2 内部修复，用户不可感知，未进 `changelog`。
 
-**未提交、未推送。**
+**已提交 `7339343`；未推送。**
+
+---
+
+### 2027-01-01 · 复审 H1/M1/M2 + B 组批量（F6/F8/F9/F11/F12/F14/F17/F19 + 巡检探针）
+
+**背景**
+`.trae/交接说明-V4复审后待修-2027-01-01.md` 的复审结论：6 个 commit 方向成立、无致命；上线前需修 H1 并实测。用户要求把「能独立修的一次修完」，并在睡前拍板三项：F8 → **fail-closed**、F9 → **守卫 + 后台入口**、M1 → 按①**拒绝恢复并提示**。
+
+**改了什么**
+- **H1（半发布脏数据）**：新增 `writeSongLyricLines(songId, sd)` 作为歌词行表落盘的唯一实现，建歌链与「撤回后重新通过」链共用。顺序固定为「lrc_text 为空但带 versions 时先用第一份版本回填 → `rebuild_song_lyric_lines`（幂等建默认容器）→ `saveLyricLines`」。此前 lrc 为空时 rebuild 不建容器、`saveLyricLines` 抛错，歌已 PATCH published 却无歌词行。
+- **F6**：`published_refs` 写失败由 `warn` 改为**抛错**（refs 未落库 = 产物无主，撤回/彻底删除都回收不到），补偿分支会再写一次 refs。
+- **M1**：`handleRestore` 恢复建歌类投稿前先查原歌是否存在，不存在返回 409 `SONG_GONE`「原歌曲已被删除，无法恢复，请重新投稿」，不再 PATCH 0 行静默成功留下 approved 孤儿。
+- **M2**：`listOwnVersionIds` 不再把 `contributor_id is null` 的默认版本算成"任何人的"——锚定 `songs.contributor_id`（建歌者），建歌者未知才退化为按操作账号判。
+- **F9**：`_lib/user-http.mjs#requireVerifiedUser` 增加账号状态校验（主语路径统一入口，`ACCOUNT_DISABLED` 403 / 账号不存在 401，查库失败 fail-closed）；`admin-accounts.mjs` 的 `action=update` 支持 `status`（仅 active/disabled，禁止停用自己、禁止停用站长）；`AccountsView.vue` 加「停用/启用」按钮（桌面列 + 移动卡片，带二次确认）。
+- **F8**：`deploy/open-api.mjs#consumeQuota` 不再吞错返回 null，`/v1` 支路回 503 + `Retry-After: 30`（fail-closed）。
+- **F11**：`admin-accounts` / `admin-comments` / `admin-auth-users` / `admin-submission-publish` / `admin-cache-purge` 五个后端点补 `assertSameOrigin`（带上后所有 admin 端点都做同源校验）。
+- **F12**：内部令牌比较改常数时间 `safeEqual`；`/internal/refresh-keys|refresh-ips` 只接受 POST（GET 405）。
+- **F13**：`admin-submission-publish` / `mailer` / `image-backup` / `admin-cache-purge` 头部注释里"Supabase JWT + app_metadata.role"的旧口径改为 Better Auth 会话 + `auth_user.is_owner`。
+- **F14**：`readJsonBody` 改流式读并按 `maxBytes` 中途拒绝（不再先全量读进内存）；`deploy/server.mjs#readBody` 增加 8MB 上限 + 超限回 413（此前 `catch` 一律 500）。
+- **F17**：`deploy/web.mjs` SSR 500 响应不再回 `e.message`，细节只进服务端日志。
+- **F19**：`src/layouts/AccountLayout.vue` 菜单按钮去掉指向未渲染节点的 `aria-controls`（保留 `aria-expanded`）。
+- **巡检**：`health-check.sh` 增加 gotrue `9998/health` 与 postgrest `8001/` 的 HTTP 探针（restart=no 容器 Up ≠ 可用），只进 FAILS 与日志，不改 `status.json` 字段契约。
+- **L1**：`adminDb` 的 `limit(0)` 早退不再谎报 `count=0`，改回 `null`（未知）。
+
+**复核后不成立，未改动**
+- **L2**（幂等跳过不补既有艺术家 types）：`syncArtistsFromSongData` 末尾已有「按 `ARTIST_FIELD_TYPES` 引用补 type」的幂等 PATCH，dup 分支跳过后仍会走那段，故不成立。
+
+**验证（已做）**
+- `node --check`：10 个服务端 `.mjs` 全通过；`npm run type-check` 通过；`npm run build:client` 通过。
+- 代码级核对：H1 的两条链现在只剩一个落盘入口；F9 的写路径校验挂在 `requireVerifiedUser`（用户写接口统一入口）。
+
+**未覆盖（原因 + 风险）**
+- **全部端到端未跑**：本机 15432/8001/9998 隧道不通、无站长口令。H1 的真库复现、`and=` 混用、写入 `select`、多版本撤回/删除、M1、F3 复跑都待实测。
+- **F9 的停用只挡写**：停用账号仍能登录、浏览与投票式读操作；`status` 与 Better Auth 会话吊销未联动。风险＝被停用者仍可发评论？否（评论是写接口，已挡）；但登录态仍存在。
+- **F14 的 8MB 上限**是估值：未核对是否有合法请求体接近上限（现有 2MB 函数级上限更低）。
+- **F12 保留 legacy JWT 通道**：`/internal/*` 仍接受 `app_metadata.role=admin` 的 Supabase JWT，退役与否待决策。
+
+**文档**：本节；`运维手册.md` 3.x 巡检行 + 4.x 开放 API 配额口径 + 10.2 新增「账号停用/启用」行；`运维手册.md` 最后核对时间已更新。
+
+**未提交（待本次提交）、未推送。**

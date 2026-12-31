@@ -11,17 +11,18 @@
  * 后台写入（投稿审核通过 / 歌曲增删改 / 分享审核 / 文章保存）成功后由本函数代持令牌
  * 清缓存，让公网页面即时反映变更，不必等 TTL（60s）自然过期。
  *
- * 鉴权：与 mailer / image-backup 同一套管理员 JWT 校验（调 /auth/v1/user 验证）。
+ * 鉴权：Cookie 会话 + `_lib/admin-guard.mjs`（唯一实现：前台 Better Auth 会话 + identity.auth_user.is_owner）；
+ *       并做同源校验（`_lib/user-http.mjs#assertSameOrigin`）。
  * CORS：与 mailer.mjs 同口径（只放行本站及子域，反射式回显 + 锚定正则）。
  *
  * 所需环境变量（/etc/lrcshare/api.env）：
- *   SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY  管理员 JWT 校验
  *   SSR_PURGE_TOKEN                           与 lrcshare-web 共用的缓存清理令牌
  *   SSR_PURGE_URL（可选）                     默认 http://127.0.0.1:3100/__cache/purge
  */
 
-// 管理端鉴权统一到 _lib/admin-guard.mjs（唯一实现：Supabase JWT + app_metadata.role === 'admin'）
+// 管理端鉴权统一到 _lib/admin-guard.mjs（唯一实现：Better Auth 会话 + identity.auth_user.is_owner + status<>'disabled'）
 import { assertAdmin } from './_lib/admin-guard.mjs'
+import { assertSameOrigin } from './_lib/user-http.mjs'
 
 /** CORS 与 mailer.mjs 同口径：反射回显仅限本站及子域（锚定正则防 lrcshare.com.evil.com） */
 const ALLOWED_ORIGIN = /^https:\/\/([a-z0-9-]+\.)*lrcshare\.com$/
@@ -45,6 +46,12 @@ const json = (req, status, body) => new Response(JSON.stringify(body), { status,
 export default async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders(req) })
   if (req.method !== 'POST') return json(req, 405, { success: false, error: 'Method not allowed' })
+  // Cookie 鉴权必须配合来源校验：跨站请求可以带 Cookie 发 POST，令牌不在请求体里
+  try {
+    assertSameOrigin(req)
+  } catch (error) {
+    return json(req, error?.status || 403, { success: false, error: error?.message || '请求来源不受信任' })
+  }
   if (!(await assertAdmin(req))) {
     return json(req, 401, { success: false, error: '未授权：请登录管理后台后使用' })
   }

@@ -19,7 +19,6 @@
       type="button"
       class="workspace-menu-btn sticky top-[56px] z-30 mb-3 md:hidden"
       :aria-expanded="drawerOpen"
-      aria-controls="workspace-drawer"
       @click="drawerOpen = true"
     >
       <el-icon class="h-4 w-4 shrink-0"><Menu /></el-icon>

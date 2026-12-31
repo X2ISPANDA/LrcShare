@@ -1362,8 +1362,13 @@ async function handleRestore({ accountId, body }) {
 
   const target = STATUS.has(row.deleted_from_status) ? row.deleted_from_status : 'approved'
   if (target === 'approved' && row.type !== 'update') {
-    // 与删除对称：删除时若因「歌上还有别人的上线版本」只下线了自己的版本，恢复时也要一并上线
+    // 恢复前校验原歌是否还在：投稿行留在垃圾箱、歌却已被删（后台删歌 / 历史孤儿）时，
+    // 直接 restore 会 PATCH 0 行且静默成功，留下一条指向空气的「已通过」记录。
     const refs = publishedRefsOf(row)
+    if (refs.song_id && !(await loadSongStatus(refs.song_id))) {
+      throw badRequest('原歌曲已被删除，无法恢复，请重新投稿', 409, 'SONG_GONE')
+    }
+    // 与删除对称：删除时若因「歌上还有别人的上线版本」只下线了自己的版本，恢复时也要一并上线
     const ownVersionIds = await listSubmissionVersionIds(row)
     await setArtifactsVisibility({
       song_id: refs.song_id || null,

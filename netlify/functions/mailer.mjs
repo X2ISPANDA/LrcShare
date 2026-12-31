@@ -48,7 +48,7 @@ async function loadSmtp() {
   }
 }
 
-// 管理端鉴权统一到 _lib/admin-guard.mjs（唯一实现：Supabase JWT + app_metadata.role === 'admin'）。
+// 管理端鉴权统一到 _lib/admin-guard.mjs（唯一实现：Better Auth 会话 + identity.auth_user.is_owner，且 status<>'disabled'）。
 // notify 动作不走鉴权，仍由下方路由决定。
 import { assertAdmin } from './_lib/admin-guard.mjs'
 

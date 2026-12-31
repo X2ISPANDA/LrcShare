@@ -319,6 +319,27 @@ async function saveLyricLines(songId, versions, versionId) {
   await callRpc('save_lyric_lines', { p_song_id: songId, p_version_id: vid, p_rows: rows, p_langs: langs })
 }
 
+/**
+ * 贷款行表落盘：建歌链与「撤回后重新通过」链共用这一份实现（禁止再各写一遍）。
+ *
+ * 顺序有讲究：默认行表版本（lrc/enhanced 容器）由 `rebuild_song_lyric_lines` 按 songs.lrc_text
+ * 建立，而建歌触发器只在 INSERT 时跑一次、撤回又把容器删掉了，所以两条链都要在写行表前显式重建（幂等）。
+ *
+ * 半发布防护：lrc_text 为空但投稿带了结构化多语言版本时，rebuild 不会建容器（v_lrc 空 → RETURN 0），
+ * saveLyricLines 随后因找不到默认版本抛错，结果是 songs 已上线却没有歌词行。
+ * 这里先用第一份多语言版本回填 lrc_text，让默认版本有内容可建。
+ */
+async function writeSongLyricLines(songId, sd) {
+  const source = (Array.isArray(sd.versions) ? sd.versions : []).filter(v => v?.lrc?.trim())
+  const versions = source.map(v => ({ lang: v.lang?.trim() || 'zh', kind: v.kind, rows: parseLrcToRows(v.lrc) }))
+
+  if (!String(sd.lrc_text ?? '').trim() && source.length) {
+    await patchRows('songs', { id: `eq.${songId}` }, { lrc_text: source[0].lrc.trim() })
+  }
+  await callRpc('rebuild_song_lyric_lines', { p_song_id: songId })
+  if (versions.length) await saveLyricLines(songId, versions)
+}
+
 /** 作者归属副作用（审核端「更新/清空我的资料」）：只动展示资料，不动邮箱/昵称/状态 */
 async function applyProfileSideEffect(contributorId, { clear, contactValue, publicContact, bio }) {
   const pool = getAuthPool()
@@ -574,22 +595,12 @@ async function republishIntoExistingSong({ song, sd, refs }) {
     throw fail(`歌曲已更新但贡献关系写入失败（${e?.message}），请撤回后重试`, 500, 'PUBLISH_FAILED')
   }
 
-  // 默认行表版本：songs 的歌词重建只在 INSERT 触发，撤回已删掉该版本，这里显式重建
-  await callRpc('rebuild_song_lyric_lines', { p_song_id: songId })
-
-  // 多语言结构化行表（与建歌链同序：先用 lrc_text 重建默认版本，再用结构化行覆盖）
-  if (Array.isArray(sd.versions) && sd.versions.length) {
-    const versions = sd.versions
-      .filter(v => v?.lrc?.trim())
-      .map(v => ({ lang: v.lang?.trim() || 'zh', kind: v.kind, rows: parseLrcToRows(v.lrc) }))
-    if (versions.length) {
-      try {
-        await saveLyricLines(songId, versions)
-      } catch (e) {
-        console.warn('[submission-publish] 重新发布：多语言版本写行表失败:', e?.message)
-        throw fail(`歌曲已更新但多语言版本写入失败（${e?.message}），请撤回后重试`, 500, 'PUBLISH_FAILED')
-      }
-    }
+  // 歌词行表：默认版本重建 + 多语言结构化行（与建歌链共用一份实现）
+  try {
+    await writeSongLyricLines(songId, sd)
+  } catch (e) {
+    console.warn('[submission-publish] 重新发布：歌词行表写入失败:', e?.message)
+    throw fail(`歌曲已更新但歌词行表写入失败（${e?.message}），请撤回后重试`, 500, 'PUBLISH_FAILED')
   }
 
   // TTML 版本（多版本：同语言变体；旧投稿回退单版本）
@@ -732,17 +743,12 @@ export async function publishSubmission({ submission, editedData, newArtists = [
         throw fail(`歌曲已插入但贡献关系写入失败（${e?.message}），请撤回后重试`, 500, 'PUBLISH_FAILED')
       }
 
-      // 多语言版本：投稿/审核提交了 versions → 精确写行表
-      if (Array.isArray(sd.versions) && sd.versions.length) {
-        try {
-          const versions = sd.versions
-            .filter(v => v?.lrc?.trim())
-            .map(v => ({ lang: v.lang?.trim() || 'zh', kind: v.kind, rows: parseLrcToRows(v.lrc) }))
-          await saveLyricLines(songId, versions)
-        } catch (e) {
-          console.warn('[submission-publish] 多语言版本写行表失败:', e?.message)
-          throw fail(`歌曲已插入但多语言版本写入失败（${e?.message}），请撤回后重试`, 500, 'PUBLISH_FAILED')
-        }
+      // 多语言版本：投稿/审核提交了 versions → 精确写行表（与重新通过链共用一份实现）
+      try {
+        await writeSongLyricLines(songId, sd)
+      } catch (e) {
+        console.warn('[submission-publish] 歌词行表写入失败:', e?.message)
+        throw fail(`歌曲已插入但歌词行表写入失败（${e?.message}），请撤回后重试`, 500, 'PUBLISH_FAILED')
       }
 
       // TTML 版本落盘（多版本：同语言变体；未经审核编辑的旧投稿回退 ttml_text 单版本）
@@ -824,10 +830,12 @@ export async function publishSubmission({ submission, editedData, newArtists = [
     }
 
     // 8. 记录发布产物（删除/回收链按引用检查级联回收）
+    //    不能静默：refs 没落库 = 产物无主，撤回/彻底删除都回收不到，只会留孤儿
     try {
       await patchRows('submissions', { id: `eq.${submission.id}` }, { published_refs: refs })
     } catch (e) {
       console.warn('[submission-publish] 记录发布产物失败:', e?.message)
+      throw fail(`发布产物已生成但记录失败（${e?.message}），请撤回本条重试以回收产物`, 500, 'PUBLISH_FAILED')
     }
 
     return { status: 'ok', refs, action }
@@ -1116,18 +1124,27 @@ export async function countSongVersions(songId, { onlineOnly = false, excludeIds
 /**
  * 该歌上「属于本条投稿账号」的歌词版本（自己创建，或系统默认 contributor_id 为空）。
  * 别人补充到这首歌的版本一律不算——撤回/删除都不得动别人的版本。
+ *
+ * 系统默认版本（contributor_id 为空）归属**建歌者**，不归属当前操作账号：
+ * 否则任何人对这首歌做撤回/删除，都会把这条无主默认版本也算成"自己的"，误删建歌者的版本。
  */
 async function listOwnVersionIds(songId, ownerId) {
   if (!songId) return []
   const owner = String(ownerId || '').trim()
-  const rows = await selectRows('lyric_versions', {
-    select: 'id',
-    song_id: `eq.${songId}`,
-    ...(owner
-      ? { or: `(contributor_id.is.null,contributor_id.eq.${owner})` }
-      : { contributor_id: 'is.null' }),
-  })
-  return rows.map(r => r.id).filter(Boolean)
+  const [rows, songs] = await Promise.all([
+    selectRows('lyric_versions', { select: 'id,contributor_id', song_id: `eq.${songId}` }),
+    selectRows('songs', { select: 'contributor_id', id: `eq.${songId}`, limit: 1 }),
+  ])
+  const songOwner = String(songs?.[0]?.contributor_id || '').trim()
+  return rows
+    .filter(r => {
+      if (r.contributor_id) return !!owner && r.contributor_id === owner
+      // 无贡献者的默认版本：建歌者已知就按建歌者判，未知才退化为按操作账号判
+      const anchor = songOwner || owner
+      return !!anchor && anchor === owner
+    })
+    .map(r => r.id)
+    .filter(Boolean)
 }
 
 /**
