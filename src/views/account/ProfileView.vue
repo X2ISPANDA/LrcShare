@@ -146,12 +146,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import CommentAvatar from '@/components/comments/CommentAvatar.vue'
 import TwoFactorSection from '@/components/account/TwoFactorSection.vue'
 import { useUserAuth } from '@/composables/useUserAuth'
+import { api } from '@/lib/api'
 import { authClient, authErrorMessage } from '@/lib/authClient'
 import { CONTACT_TYPES, contactLabel, contactPlaceholder, contactValueError } from '@/lib/constants'
 import { userFetch } from '@/lib/userApi'
@@ -203,10 +204,24 @@ if (route.query.invited === '1') {
   delete query.invited
   router.replace({ path: route.path, query })
 }
-const avatarPreview = computed(() => {
-  if (/^\d{5,12}$/.test(form.qq_number)) return `https://q1.qlogo.cn/g?b=qq&nk=${form.qq_number}&s=100`
-  return serverImage.value
+/**
+ * QQ 头像预览：口径由 SQL 函数 public.contributor_avatar_url 单点提供（sql/57），
+ * 这里只做防抖取值，不再在前端手写 qlogo URL 规则。
+ */
+const qqAvatarPreview = ref<string | null>(null)
+let qqPreviewTimer: ReturnType<typeof setTimeout> | null = null
+let qqPreviewSeq = 0
+watch(() => [form.qq_number, serverImage.value] as const, ([qqNumber, baseImage]) => {
+  if (qqPreviewTimer) clearTimeout(qqPreviewTimer)
+  qqPreviewTimer = setTimeout(async () => {
+    const seq = ++qqPreviewSeq
+    const next = qqNumber || baseImage ? await api.previewContributorAvatar(baseImage, qqNumber) : null
+    // 输入变化过快时丢弃过期响应，避免旧结果覆盖新输入
+    if (seq !== qqPreviewSeq) return
+    qqAvatarPreview.value = next
+  }, 250)
 })
+const avatarPreview = computed(() => qqAvatarPreview.value || serverImage.value)
 
 function apply(data: ProfileResponse) {
   Object.assign(form, {

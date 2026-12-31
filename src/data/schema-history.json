@@ -1,27 +1,112 @@
 {
-  "generatedAt": "2026-12-31T03:34:59.214Z",
+  "generatedAt": "2026-12-31T05:41:43.909Z",
   "functionDocs": {
     "normalize_duration": "创建时长归一化函数（纯函数；规则见 MD 文档第二节）",
     "admin_merge_contributors": "合并 RPC 全量重定义（纳入 music_shares） 契约与 11 号完全一致（p_source / p_target / p_profile 八字段）， 仅新增：music_shares 引用置换、守卫白名单、返回 music_shares_moved。",
     "music_shares_set_updated_at": "库内无通用函数：建私有函数（CREATE OR REPLACE 保证可重跑）",
     "check_music_share_dup": "查重 RPC：四处命中查询统一追加 deleted_at IS NULL（其余逻辑逐字保留）",
     "tg_delete_music_shares_on_contributor_del": "删除贡献者 → 级联物理删除其歌曲分享（全部状态）",
-    "search_songs": "50 · search_songs 性能重构（艺术家词表按歌物化，消除每 token 重算） ═══ 问题 ═══ /v1/search 对宽泛关键词（\"a\"、\"a b\"）必 502。原因不是 trgm 索引缺失，而是： PostgREST 的 pgRpc 带 Prefer: count=exact（cloudflar",
+    "search_songs": "50 · search_songs 性能重构（艺术家词表按歌物化，消除每 token 重算） 问题 /v1/search 对宽泛关键词（\"a\"、\"a b\"）必 502。原因不是 trgm 索引缺失，而是： PostgREST 的 pgRpc 带 Prefer: count=exact（cloudflare/open-a",
     "search_songs_structured": "① 结构化搜索：同样补 cover_backup（签名与所有复核分支逻辑原样保留）",
     "get_active_api_key_hashes": "Worker 查询用 RPC（SECURITY DEFINER） Worker 用 anon key 调用，RLS 不允许 anon 直读 api_keys 表。 此函数以表所有者权限执行，仅返回 active 状态的 key_hash 数组（不含 name/note 等）。 key_hash 为 SHA-256，不可",
-    "is_admin": "── 管理员判定函数（SECURITY DEFINER，绕过 RLS 读取 app_metadata）──────",
+    "is_admin": "管理员判定函数（SECURITY DEFINER，绕过 RLS 读取 app_metadata）",
     "get_banned_ips": "Worker 查询用 RPC（SECURITY DEFINER） Worker 用 anon key 调用，RLS 不允许 anon 直读 banned_ips 表。 此函数以表所有者权限执行，仅返回生效中的 IP 字符串数组（不含 reason 等管理字段）。 过期行（expires_at <= now()）不返回，",
     "comment_create": "创建评论/回复：校验同一 thread、父评论可见，并原子维护主评论回复数。",
     "comment_moderate": "自删/管理员处置：软删清空正文；隐藏保留正文供管理员恢复；彻底删除仅限管理员。 回复计数只在 visible -> deleted/hidden、hidden -> visible 或物理删除时变化。",
     "comment_toggle_like": "点赞原子切换：锁定评论计数行，避免并发 insert/delete 后重复加减。",
-    "get_public_contributors": "贡献者目录列表页用的是另一个函数（get_public_contributors），头像同样只取 u.image， 一并补同样的 QQ 兜底，否则列表页仍是默认头像。返回列与排序逻辑保持不变。",
-    "get_public_contributor": "单个贡献者主页（按 id 直取未停用账号，脱离目录收录规则）",
-    "get_public_contributor_profiles": "批量补作者名（停用账号仍返回昵称/头像，保住既有作品署名）",
+    "get_public_contributors": "贡献者列表页：sql/56 已修，同样替换为函数调用，排序与过滤逐字不变",
+    "get_public_contributor": "贡献者主页：修正生产缺失的 QQ 兜底（用户可见：详情页头像不再是默认图）",
+    "get_public_contributor_profiles": "歌词行 / 歌曲署名头像：sql/56 已修，这里只是把内联语法替换为同一函数调用",
     "audit_contributor_orphans": "孤儿审计：返回四表各自的孤儿引用数；全 0 表示归属一致",
     "log_api_usage": "只入账不判配额（鉴权失败/封禁 IP 的请求走这条）",
-    "cleanup_api_usage": "定时清理（由 systemd timer 调 cleanup_api_usage）"
+    "cleanup_api_usage": "定时清理（由 systemd timer 调 cleanup_api_usage）",
+    "contributor_avatar_url": "单一实现：头像优先级 = 账号自填 image → 数字 QQ 号 → 数字 QQ 邮箱的数字部分。 纯字符串变换、不读表，IMMUTABLE 便于在 SQL 函数内被内联；search_path 固定 pg_catalog。",
+    "get_public_contributor_options": "投稿表单贡献者下拉：原先只返回 u.image，同一账号在别处有头像、这里却是空，一并统一"
   },
   "entries": [
+    {
+      "id": "58",
+      "file": "sql/58-fix-http-avatar.sql",
+      "slug": "fix-http-avatar",
+      "title": "fix-http-avatar",
+      "date": "",
+      "commit": "",
+      "subject": "",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 58 · 修复贡献者头像的历史非 https 外链（http:// → https） ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "账号目录的公开头像取 identity.auth_user.image。全库扫描后只有 1 条不合规： cb_gos9r02mmsim9gkt（Psynius，status=invited）的 image 是 http://p1.music.126.net/…jpg（网易云早期外链，http 协议）。 其余账号 image 只有 NULL(18) / 空字符串(32)，其它表（artists / songs / albums / articles / friends / music_shares）非 https 值均为 0 条。 "
+        },
+        {
+          "label": "为什么改",
+          "text": "站点全站 https，`<img src=\"http://…\">` 属混合内容，浏览器直接拦截 → 贡献者目录与作者页显示破图（不是默认图，是灰块）。 写入侧当前不存在「把任意 URL 写进 image」的业务路径（只有发布 / 删号时 置 NULL，见 submission-publish.mjs、admin-accounts.mjs），所以这是历史 数据，需要一次性修掉，并在脚本里保留可重复执行的兜底语句。 "
+        },
+        {
+          "label": "改了什么",
+          "text": "1) 该账号 image 换成用户重新上传到 B 站图床的 https 地址（640×640 PNG， 内容与原 180×180 jpg 一致）；avatar_backup 保留原 OSS 副本不动。 2) 兜底：任何 `http://` 开头的 image 统一升级为 `https://`（幂等，可反复执行； 不匹配已合规的 https 值）。 "
+        },
+        {
+          "label": "影响面",
+          "text": "· 读：get_public_contributor / get_public_contributors / get_public_contributor_profiles / get_public_contributor_options（头像来源）、 评论区 _lib/comments-store.mjs（另有「只接受 https」拦截，此前该账号头像 在评论区被拦成空、回落昵称首字） · 写：无业务写入路径，仅本脚本与账号删除时的置 NULL · 运维：图片灾备链路（_lib/oss.mjs）下次转存会以新 image 为准；本次未改动 avatar_backup，故灾备列仍是低清旧图，属已知且内容一致 · 文档：V4_PROGRESS.md 记录；运维手册 10.2 头像唯一实现条目已覆盖口径 ============================================="
+        }
+      ],
+      "tables": [
+        "auth_user"
+      ],
+      "functions": []
+    },
+    {
+      "id": "57",
+      "file": "sql/57-contributor-avatar-helper.sql",
+      "slug": "contributor-avatar-helper",
+      "title": "contributor-avatar-helper",
+      "date": "",
+      "commit": "",
+      "subject": "",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 57 · 贡献者头像推导收敛为单一 SQL 函数（消除四处重复实现） ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "sql/56 只补了 get_public_contributor_profiles / get_public_contributors 两个函数的 QQ 兜底，同一段「账号自填 image → 数字 QQ 号 → 数字 QQ 邮箱」 的推导规则在别处还有多份： 1) public.get_public_contributor            （贡献者主页，生产仍只取 u.image） 2) public.get_public_contributor_options    （投稿下拉，生产仍只取 u.image） 3) netlify/functions/_lib/comments-store.mjs（评论区，JS 手写同样规则） 4) netlify/functions/account-profile.mjs    （我的资料页，JS 手写同样规则） 历史教训：sql/56 只改了"
+        },
+        {
+          "label": "为什么改",
+          "text": "只要规则存在第二份实现，下一次调整（换 qlogo 参数、加 CDN 域名、 改 QQ 号位数）就必然漏改其中一处，导致「同一账号在不同页面头像不同」。 收敛成一个标量函数后，改口径只改这一处。 "
+        },
+        {
+          "label": "改了什么",
+          "text": "· 新增 public.contributor_avatar_url(p_image, p_qq_number, p_email) → text · 4 个公开 RPC 的 avatar 表达式统一改为调用该函数，返回列 / 排序 / 过滤逐字不变 · 授权沿用 sql/56 口径（REVOKE 后只授予 anon / authenticated / service_role）  影响面（读写对称：全部是读侧，不涉及写入与备份脚本）： · src/lib/api.ts:689 get_public_contributor → 贡献者主页头像 · src/lib/api.ts:674 get_public_contributors → 贡献者列表页头像 · src/lib/api.ts:98  get_public_contributor_profiles → 歌词行 / 歌曲署名头像 · "
+        },
+        {
+          "label": "边界",
+          "text": "非数字 QQ 邮箱（@legacy.local 等）、Foxmail 别名无法推导 → avatar 为 NULL， 前端落昵称首字 / 默认图。email 只用于在服务端拼公开头像 URL，不进任何响应。"
+        },
+        {
+          "label": "幂等",
+          "text": "CREATE OR REPLACE（返回类型不变），可重复执行。 ============================================================================"
+        }
+      ],
+      "tables": [
+        "auth_user",
+        "lyric_versions",
+        "music_shares",
+        "songs"
+      ],
+      "functions": [
+        "contributor_avatar_url",
+        "get_public_contributor",
+        "get_public_contributor_options",
+        "get_public_contributor_profiles",
+        "get_public_contributors"
+      ]
+    },
     {
       "id": "56",
       "file": "sql/56-contributor-qq-avatar.sql",

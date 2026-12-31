@@ -1280,3 +1280,51 @@ E2E 清单结果：
 **验证**：`npm run type-check` / `build:client` / `node --check deploy/web.mjs` / `bash -n deploy.sh` 通过。
 
 **未覆盖**：清理规则改动要等下一次真实部署才生效；线上仍留有一个未切换的孤儿版本目录 `dist-20261231035118`（约 90MB），下次部署会被当作"上一版本"保留，需要时可手动删。
+
+### 2026-12-31 · 贡献者头像推导收敛为单一 SQL 函数（修复贡献者主页仍显示默认头像）
+
+**现象**：首页贡献者名单、贡献者列表页的头像已能显示 QQ 头像，但**贡献者主页**（`/contributor/:id`）仍是站点默认图。
+
+**根因**：头像推导规则（账号自填 `image` → 数字 QQ 号 → 数字 QQ 邮箱）此前存在 4 份实现。`sql/56` 只补了 `get_public_contributor_profiles` / `get_public_contributors` 两个 RPC，生产库实测 `get_public_contributor`（详情页）与 `get_public_contributor_options`（投稿下拉）仍是 `u.image AS avatar`，`prosrc` 不含任何 QQ 兜底 → 详情页头像为 NULL，前端落默认图。JS 侧 `comments-store.mjs`、`account-profile.mjs` 各手写了一份同样规则，资料页表单还多一份前端预览。
+
+**改了什么（方案 B：一次收敛，不再逐个补）**
+1. 新增 SQL 标量函数 `public.contributor_avatar_url(p_image, p_qq_number, p_email)`（`sql/57`，`db/schema.sql:950`）：`IMMUTABLE`、`search_path=pg_catalog`、纯字符串变换，是这条规则的**唯一实现**。
+2. 4 个公开 RPC 的 `avatar` 一律改为调用该函数，返回列 / 排序 / 过滤逐字不变；`get_public_contributor_options` 顺带从「只回 `u.image`」改为同一口径（同一账号在投稿下拉里也能看到头像）。
+3. JS 侧新增 `_lib/auth-db.mjs#contributorAvatarSelectExpr()`：拼 `public.contributor_avatar_url(image, qq_number, email)` 表达式，并用 `authDbHasFunction` / `authUserHasQqNumber` 两个进程内缓存的探测做**失败隔离**——老库/独立认证库缺函数或缺列时退化为原始 `image`，不报错、不拖垮评论或资料接口。
+4. `_lib/comments-store.mjs` 删除手写 QQ 推导，改拼上述表达式（保留原有「只接受 https 头像」的脏值拦截）；`account-profile.mjs` 的 GET / PUT 查询同样改为拼表达式，`publicProfile()` 不再自己算 qq。
+5. `src/lib/api.ts` 新增 `previewContributorAvatar()`，`ProfileView.vue` 的 QQ 头像即时预览改为防抖调用同一 RPC（250ms、丢弃过期响应），前端不再手写 `q1.qlogo.cn` 规则。
+
+**验证**
+- `node --check` × 3 个函数文件、`npm run type-check`、`npm run build:client` 通过。
+- 生产库执行 `sql/57` 成功（`CREATE FUNCTION` + 4×`CREATE OR REPLACE` + 授权），`pg_proc` 实测 4 个 RPC 均含 `contributor_avatar_url`。
+- 函数级：`get_public_contributor('ct_n1tyn1ne')` → `https://q1.qlogo.cn/g?b=qq&nk=707651735&s=100`；`get_public_contributor_options()` 抽样同样返回 qlogo。
+- helper 边界：`image` 非空优先原样返回；`qq` 为空但邮箱是数字 QQ 邮箱可推导；`123`（位数不足）/ `abc@foxmail.com` → `null`。
+- JS 侧（连生产库直跑模块函数）：`getPublicProfiles(['ct_n1tyn1ne','ct_owner','not-exist-id-xxx'])` 三个 id 分别拿到 qlogo / qlogo / 「已注销用户」占位；`account-profile` 的 SELECT 在 `image=NULL、qq_number=707651735` 时 `avatar` 为 qlogo；数据库不可达时表达式降级为 `image`（失败隔离生效）。
+- 前端预览（anon 身份走线上 PostgREST）：`p_image=null + 数字QQ` → qlogo；`p_image` 有值 → 原样返回；`abc@foxmail.com` → `null`。
+- 线上页面：`https://lrcshare.com/contributor/ct_n1tyn1ne` SSR 输出 `<img src="https://q1.qlogo.cn/g?b=qq&nk=707651735&s=100" alt="N1tyN1ne">`，列表页 `/contributors` 同为 qlogo。
+
+**未覆盖 / 已知**
+- 管理端账号列表（`admin-accounts.mjs`）、邀请页（`_lib/invite-store.mjs`、`invite-accept.mjs`）仍只读原始 `image`、不做推导，属有意保留（管理侧要看真实存值）；如需一致再单独评估。
+- `auth_user.image` 里存在 `http://` 开头的历史图片（如某网易云头像），评论区会按既有规则拦成 `null`，贡献者页会把 `http://` 原样输出（https 页面下浏览器会拦）。属历史脏数据，不在本次范围。
+- 老库/独立认证库（Neon 基线）跑 `sql/57` 前，JS 侧头像会退化为原始 `image`，不会报错。
+
+### 2026-12-31 · 修复历史非 https 头像外链（Psynius 头像从破图恢复正常）
+
+**现象**：贡献者目录里 Psynius 一栏头像是灰块（不是默认图），作者页 `/contributor/cb_gos9r02mmsim9gkt` 同样。
+
+**根因**：全库扫描 `identity.auth_user.image` 只有 1 条非 https 值——该账号 `image` 是网易云早期外链 `http://p1.music.126.net/…jpg`。站点全站 https，`<img src="http://…">` 属混合内容被浏览器直接拦截；评论区 `_lib/comments-store.mjs` 另有「只接受 https」的拦截，所以同一账号在评论区反而显示昵称首字。其它表（artists / songs / albums / articles / friends / music_shares）非 https 值均为 0 条，写入侧也只有「置 NULL」路径（`submission-publish.mjs`、`admin-accounts.mjs`），不存在业务代码写任意 URL 进 `image` → 属历史数据。
+
+**改了什么**（`sql/58-fix-http-avatar.sql`，已执行）
+1. 定向把该账号 `image` 换为用户重新上传到 B 站图床的 https 地址（640×640 PNG，内容与原 180×180 jpg 一致）。
+2. 兜底语句：任何 `http://` 开头的 `image` 统一 `regexp_replace` 升级为 `https://`（幂等，不匹配已合规值）。
+3. `avatar_backup` 保留不动——OSS 副本与原图同源，只是 180×180 低清；如需高清灾备，需图片灾备链路以新主图重转存（当前无 OSS 凭据，未做）。
+
+**验证**
+- 执行结果：定向 `UPDATE 1`、兜底 `UPDATE 0`；复跑一次两个 `UPDATE 0`（幂等）。
+- 回查：`image` = `https://i0.hdslb.com/bfs/openplatform/00fa9411….png`，全库 `!~* '^https://'` 计数 0；`get_public_contributor('cb_gos9r02mmsim9gkt')` 返回同一地址。
+- 线上：`/contributor/cb_gos9r02mmsim9gkt` 的 hero `<img>` 已是 hdslb 地址、页面内不再出现 `http://p1.music.126.net`；`/contributors` 列表页同样为 hdslb 地址。
+
+**未覆盖 / 已知**
+- `avatar_backup` 仍是低清旧图（内容一致），未重新转存 OSS。
+- 该账号 `status=invited`、邮箱是 `@legacy.invalid` 占位、0 作品，本次只修图片字段，不动账号状态。
+- 若将来又有非 https 值写入，重跑 `sql/58` 即可（兜底语句覆盖全表）。

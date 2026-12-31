@@ -947,6 +947,24 @@ BEGIN
 END $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.contributor_avatar_url(p_image text, p_qq_number text, p_email text)
+ RETURNS text
+ LANGUAGE sql
+ IMMUTABLE
+ SET search_path TO 'pg_catalog'
+AS $function$
+  SELECT COALESCE(
+           NULLIF(p_image, ''),
+           CASE
+             WHEN p_qq_number ~ '^[0-9]{5,12}$'
+               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || p_qq_number || '&s=100'
+             WHEN lower(p_email) ~ '^[0-9]{5,12}@qq\.com$'
+               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || split_part(lower(p_email), '@', 1) || '&s=100'
+           END
+         )
+$function$
+;
+
 CREATE OR REPLACE FUNCTION public.export_identity_schema()
  RETURNS text
  LANGUAGE plpgsql
@@ -1260,15 +1278,7 @@ CREATE OR REPLACE FUNCTION public.get_public_contributor(p_id text)
 AS $function$
   SELECT u.id,
          u.name,
-         COALESCE(
-           NULLIF(u.image, ''),
-           CASE
-             WHEN u.qq_number ~ '^[0-9]{5,12}$'
-               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || u.qq_number || '&s=100'
-             WHEN lower(u.email) ~ '^[0-9]{5,12}@qq\.com$'
-               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || split_part(lower(u.email), '@', 1) || '&s=100'
-           END
-         ) AS avatar,
+         public.contributor_avatar_url(u.image, u.qq_number, u.email) AS avatar,
          u.avatar_backup,
          COALESCE(u.bio, '') AS bio,
          u.public_bio,
@@ -1294,7 +1304,12 @@ CREATE OR REPLACE FUNCTION public.get_public_contributor_options()
  STABLE SECURITY DEFINER
  SET search_path TO 'pg_catalog', 'public', 'identity'
 AS $function$
-  SELECT u.id, u.name, u.image AS avatar, u.avatar_backup, u.tags, u.is_owner
+  SELECT u.id,
+         u.name,
+         public.contributor_avatar_url(u.image, u.qq_number, u.email) AS avatar,
+         u.avatar_backup,
+         u.tags,
+         u.is_owner
     FROM identity.auth_user u
    WHERE u.status <> 'disabled'
    ORDER BY CASE WHEN u.is_owner THEN 0 ELSE 1 END,
@@ -1310,15 +1325,7 @@ CREATE OR REPLACE FUNCTION public.get_public_contributor_profiles(ids text[])
 AS $function$
   SELECT u.id,
          u.name,
-         COALESCE(
-           NULLIF(u.image, ''),
-           CASE
-             WHEN u.qq_number ~ '^[0-9]{5,12}$'
-               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || u.qq_number || '&s=100'
-             WHEN lower(u.email) ~ '^[0-9]{5,12}@qq\.com$'
-               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || split_part(lower(u.email), '@', 1) || '&s=100'
-           END
-         ) AS avatar,
+         public.contributor_avatar_url(u.image, u.qq_number, u.email) AS avatar,
          u.avatar_backup,
          u.tags,
          u.public_contact,
@@ -1358,15 +1365,7 @@ AS $function$
   )
   SELECT u.id,
          u.name,
-         COALESCE(
-           NULLIF(u.image, ''),
-           CASE
-             WHEN u.qq_number ~ '^[0-9]{5,12}$'
-               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || u.qq_number || '&s=100'
-             WHEN lower(u.email) ~ '^[0-9]{5,12}@qq\.com$'
-               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || split_part(lower(u.email), '@', 1) || '&s=100'
-           END
-         ) AS avatar,
+         public.contributor_avatar_url(u.image, u.qq_number, u.email) AS avatar,
          u.avatar_backup,
          COALESCE(u.bio, '') AS bio,
          u.public_bio,

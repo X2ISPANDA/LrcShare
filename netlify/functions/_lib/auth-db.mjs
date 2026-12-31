@@ -48,3 +48,56 @@ export function getAuthPool() {
   })
   return pool
 }
+
+/** 函数存在性探测结果（按函数名缓存，进程内有效）。 */
+const functionProbeCache = new Map()
+
+/** auth 库 public schema 是否已有某函数；探测失败按「没有」处理，调用方必须自带降级。 */
+export async function authDbHasFunction(name) {
+  if (!functionProbeCache.has(name)) {
+    functionProbeCache.set(
+      name,
+      getAuthPool().query(
+        `SELECT 1
+           FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public'
+            AND p.proname = $1
+          LIMIT 1`,
+        [name],
+      ).then(result => result.rowCount > 0).catch(() => false),
+    )
+  }
+  return functionProbeCache.get(name)
+}
+
+let qqColumnProbe = null
+
+/** auth_user.qq_number 列是否存在（Neon 基线的老库没有该列）。 */
+async function authUserHasQqNumber() {
+  if (!qqColumnProbe) {
+    qqColumnProbe = getAuthPool().query(
+      `SELECT 1
+         FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'auth_user'
+          AND column_name = 'qq_number'
+        LIMIT 1`,
+    ).then(result => result.rowCount > 0).catch(() => false)
+  }
+  return qqColumnProbe
+}
+
+/**
+ * 贡献者头像的 SELECT 表达式。
+ *
+ * 头像推导口径的唯一实现是 SQL 函数 public.contributor_avatar_url（sql/57：
+ * 账号自填 image → 数字 QQ 号 → 数字 QQ 邮箱）。评论区、我的资料页等 JS 侧
+ * 一律拼这个表达式，禁止再手写 QQ 兜底，否则同一账号在不同页面头像会漂移。
+ * 老库 / 独立认证库缺该函数或 qq_number 列时退化为原始 image（不报错）。
+ */
+export async function contributorAvatarSelectExpr() {
+  if (!(await authDbHasFunction('contributor_avatar_url'))) return 'image'
+  const qq = (await authUserHasQqNumber()) ? 'qq_number' : 'NULL::text'
+  return `public.contributor_avatar_url(image, ${qq}, email)`
+}

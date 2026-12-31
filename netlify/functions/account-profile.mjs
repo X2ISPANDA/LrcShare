@@ -5,7 +5,7 @@
  * 不接受 account_id、emailVerified、tags、is_owner、show_in_contributors、
  * status、contributor_legacy_id 等管理/认证字段。
  */
-import { getAuthPool } from './_lib/auth-db.mjs'
+import { contributorAvatarSelectExpr, getAuthPool } from './_lib/auth-db.mjs'
 import { invalidatePublicProfiles } from './_lib/comments-store.mjs'
 import { validateContact } from './_lib/contact-value.mjs'
 import { nicknamePolicyError, assertNicknameAvailable, isNicknameUniqueViolation, nicknameTakenError } from './_lib/nickname-policy.mjs'
@@ -19,12 +19,11 @@ import {
 } from './_lib/user-http.mjs'
 
 function publicProfile(row, includePrivate = false) {
-  const qq = row.qq_number || (!row.image ? String(row.email || '').match(/^(\d{5,12})@qq\.com$/i)?.[1] : null)
-  const qqAvatar = qq ? `https://q1.qlogo.cn/g?b=qq&nk=${encodeURIComponent(qq)}&s=100` : null
   return {
     id: row.id,
     name: row.name,
-    image: row.image || qqAvatar,
+    // 头像推导口径由 SQL 单点提供（sql/57），本文件不再手写 QQ 兜底
+    image: row.avatar || null,
     bio: row.bio || '',
     public_bio: row.public_bio !== false,
     contact_value: includePrivate ? (row.contact_value || {}) : (row.public_contact ? (row.contact_value || {}) : {}),
@@ -42,10 +41,12 @@ function publicProfile(row, includePrivate = false) {
 }
 
 async function loadUser(accountId) {
+  const avatarExpr = await contributorAvatarSelectExpr()
   const result = await getAuthPool().query(
     `SELECT id, name, email, "emailVerified", image, bio, public_bio,
             contact_value, public_contact, qq_number, tags, is_owner,
-            show_in_contributors, notify_comment_reply, contributor_legacy_id, status
+            show_in_contributors, notify_comment_reply, contributor_legacy_id, status,
+            ${avatarExpr} AS avatar
        FROM auth_user
       WHERE id = $1`,
     [accountId],
@@ -95,6 +96,7 @@ export default userHandler(async request => {
 
     let result
     try {
+      const avatarExpr = await contributorAvatarSelectExpr()
       result = await getAuthPool().query(
       `UPDATE auth_user
           SET name = $2,
@@ -108,7 +110,8 @@ export default userHandler(async request => {
         WHERE id = $1
         RETURNING id, name, email, "emailVerified", image, bio, public_bio,
                   contact_value, public_contact, qq_number, tags, is_owner,
-                  show_in_contributors, notify_comment_reply, contributor_legacy_id, status`,
+                  show_in_contributors, notify_comment_reply, contributor_legacy_id, status,
+                  ${avatarExpr} AS avatar`,
       [accountId, name, bio, publicBio, JSON.stringify(contacts), publicContact, qqNumber || null,
         typeof body.notify_comment_reply === 'boolean' ? body.notify_comment_reply : null],
       )

@@ -685,6 +685,21 @@ export const api = {
     return (data || []) as ContributorOption[]
   },
 
+  /**
+   * 头像推导口径的唯一实现是 SQL 函数 public.contributor_avatar_url（sql/57：
+   * 账号自填 image → 数字 QQ 号 → 数字 QQ 邮箱）。资料表单的即时预览也走它，
+   * 前端不再手写 qlogo 规则，避免预览与实际保存结果漂移。
+   */
+  async previewContributorAvatar(image: string | null, qqNumber: string): Promise<string | null> {
+    const { data, error } = await supabase.rpc('contributor_avatar_url', {
+      p_image: image,
+      p_qq_number: qqNumber || null,
+      p_email: null,
+    })
+    if (error) return null
+    return typeof data === 'string' ? data : null
+  },
+
   async getContributor(id: string): Promise<Contributor> {
     const { data, error } = await supabase.rpc('get_public_contributor', { p_id: id })
     if (error) throw error

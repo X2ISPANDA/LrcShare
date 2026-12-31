@@ -2,27 +2,12 @@
  * 评论数据访问与作者资料组装。
  * Supabase 只存账号 ID；Better Auth 是昵称/头像的唯一来源。
  */
-import { getAuthPool } from './auth-db.mjs'
+import { contributorAvatarSelectExpr, getAuthPool } from './auth-db.mjs'
 import { supabaseRest } from './supabase-rest.mjs'
 
 const PROFILE_CACHE_TTL_MS = 60_000
 const profileCache = new Map()
 const PROFILE_CACHE_MAX = 2000
-let qqColumnCheck = null
-
-async function qqNumberExpression() {
-  if (!qqColumnCheck) {
-    qqColumnCheck = getAuthPool().query(
-      `SELECT 1
-         FROM information_schema.columns
-        WHERE table_schema = current_schema()
-          AND table_name = 'auth_user'
-          AND column_name = 'qq_number'
-        LIMIT 1`,
-    ).then(result => result.rowCount > 0).catch(() => false)
-  }
-  return (await qqColumnCheck) ? 'qq_number' : 'NULL::text'
-}
 
 export function normalizeThreadPath(value) {
   let path = String(value || '').trim()
@@ -62,19 +47,17 @@ export async function getPublicProfiles(ids) {
     else missing.push(id)
   }
   if (missing.length) {
-    const qqColumn = await qqNumberExpression()
+    const avatarExpr = await contributorAvatarSelectExpr()
     const db = await getAuthPool().query(
-      `SELECT id, name, email, image, is_owner, ${qqColumn} AS qq_number
+      `SELECT id, name, is_owner, ${avatarExpr} AS avatar
          FROM auth_user
         WHERE id = ANY($1::text[])`,
       [missing],
     )
     for (const row of db.rows) {
-      // 数字 QQ 邮箱可直接使用 QQ 头像；Foxmail 别名不做不可靠推断。
-      // 邮箱只在服务端用于生成公开头像 URL，不进入接口响应或缓存。
-      const qq = row.qq_number || String(row.email || '').trim().toLowerCase().match(/^(\d{5,12})@qq\.com$/)?.[1]
-      const candidate = row.image || (qq ? `https://q1.qlogo.cn/g?b=qq&nk=${qq}&s=100` : null)
-      const image = typeof candidate === 'string' && /^https:\/\//i.test(candidate) ? candidate : null
+      // 头像推导口径只在 SQL 里实现一处（sql/57），这里不再手写 QQ 兜底；
+      // 仅拦掉非 https 的历史脏值，避免不安全协议进入公开响应。
+      const image = typeof row.avatar === 'string' && /^https:\/\//i.test(row.avatar) ? row.avatar : null
       const value = {
         id: row.id,
         name: String(row.name || '用户').slice(0, 100),
