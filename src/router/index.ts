@@ -120,6 +120,8 @@ export function setupAdminGuard(router: Router) {
       const { useAdminAuth } = await import('@/composables/useAdminAuth')
       const { ready, init, isOwner } = useAdminAuth()
       if (!ready.value) await init()
+      // 首轮可能在登录态就绪前判定过一次，这里强制以服务端再确认一次，避免误拒已登录的站长
+      if (!isOwner.value) await init(true)
       if (!isOwner.value) return { name: 'admin-login', query: { redirect: to.fullPath } }
       return true
     }

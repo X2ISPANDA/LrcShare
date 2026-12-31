@@ -1485,3 +1485,21 @@ E2E 清单结果：
 - **正向链路（真实站长会话 → 200）未验证**：需要站长口令，且本机 `AUTH_SECRET` 与服务器不同，无法用库里的 session token 伪造 cookie。部署后必须用浏览器实际登录 `/admin/login` 验证一次。
 - 若 `VITE_MAIL_BASE` / `VITE_IMAGE_BACKUP_URL` 指向跨域地址，`image-backup.mjs` 缺 CORS 头（原本就没有），跨域携带 cookie 可能失败；`admin-*` 已补 `Access-Control-Allow-Credentials`。
 - Supabase GoTrue 容器仍在运行，只是不再用于登录；是否停掉容器需另行确认（`restart=no`，停掉不影响 postgrest）。
+
+### 2026-12-31 · 修复：站长登录成功却被踢回登录页（权限判定依赖前端 ref）
+
+**现象**：`lrcshare@qq.com`（ct_owner，is_owner=true）在 `/admin/login` 登录后 9 秒被重定向回登录页；换浏览器同样复现。
+
+**取证**
+- `POST /api/auth/sign-in/email` → 200；库里 `identity.auth_session` 在 08:07:32 新建了 ct_owner 会话 → 登录与会话都正常，排除口令/2FA（`auth_two_factor` 为空、`twoFactorEnabled=false`）。
+- Nginx 日志全程**没有 `/api/account/profile` 请求** → 判定代码根本没查 is_owner。
+- 用户在浏览器控制台执行 `fetch('/api/account/profile')` → `PROFILE true true` → 后端判定正确。
+
+**根因**：`useAdminAuth` 写成 `isOwner.value = user.value ? await loadIsOwner() : false`，把权限判定挂在前端 `useUserAuth` 的 `user` ref 上。登录刚完成时该 ref 尚未刷新为 null，于是短路成"非管理员"；同时守卫持有旧的 `initPromise` 缓存，不会重新判定。
+
+**修复**
+- `loadIsOwner()` 不再依赖任何前端 ref，一律以 `GET /api/account/profile` 的 `is_owner` 为唯一依据；请求异常重试一次（覆盖 cookie 生效的毫秒延迟），仍失败则 `console.warn` 而非静默。
+- `useAdminAuth.init/login` 均无条件 `refreshOwner(true)`；`user` 只用于界面展示。
+- `setupAdminGuard`：首轮 `isOwner` 为 false 时**强制再确认一次**（`init(true)`），避免登录态就绪前的误拒。
+
+**未覆盖**：本地无法用真实口令跑通登录，须部署后由站长在浏览器验证（登录 → 进后台 → 普通账号被拒）。
