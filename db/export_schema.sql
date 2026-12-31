@@ -26,14 +26,29 @@ BEGIN
   ddl := ddl || 'SET check_function_bodies = false;' || E'\n\n';
 
   -- ── 1. 扩展 ──────────────────────────────────────────────
+  -- 必须带 WITH SCHEMA：生产把 pgcrypto / uuid-ossp 装在 extensions schema，
+  -- 不带的话恢复时会被装进 public，其函数默认「PUBLIC 可执行」，等于凭空多出一批
+  -- 可被匿名调用的函数，且结构与原库不一致（恢复保真度问题）。
+  -- 扩展所在 schema 在裸库里可能不存在，先按需创建。
   ddl := ddl || '-- Extensions' || E'\n';
   FOR r IN
-    SELECT e.extname
+    SELECT DISTINCT n.nspname AS ext_schema
     FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname NOT IN ('plpgsql')
+      AND n.nspname NOT IN ('public', 'pg_catalog')
+    ORDER BY n.nspname
+  LOOP
+    ddl := ddl || format('CREATE SCHEMA IF NOT EXISTS %I;', r.ext_schema) || E'\n';
+  END LOOP;
+  FOR r IN
+    SELECT e.extname, n.nspname AS ext_schema
+    FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
     WHERE e.extname NOT IN ('plpgsql')
     ORDER BY e.extname
   LOOP
-    ddl := ddl || format('CREATE EXTENSION IF NOT EXISTS %I;', r.extname) || E'\n';
+    ddl := ddl || format('CREATE EXTENSION IF NOT EXISTS %I WITH SCHEMA %I;', r.extname, r.ext_schema) || E'\n';
   END LOOP;
   ddl := ddl || E'\n';
 

@@ -1818,3 +1818,25 @@ E2E 清单结果：
 **文档**：`db/grants.sql`（头部即文档）、`db/gen-grants.sql`、`运维手册` 7.3 + 10.2、`AGENTS.md` 坑速查、changelog。
 
 **未提交、未推送**（等用户指令）。
+
+---
+
+### 2026-12-31 · 修 export_schema 的扩展归属（恢复保真度）
+
+**问题**：`db/export_schema.sql` 生成 `CREATE EXTENSION IF NOT EXISTS %I;` 不带 schema。生产把 `pgcrypto`、`uuid-ossp` 装在 `extensions` schema（`pg_trgm` 在 public），恢复时 PostgreSQL 会把未指定 schema 的扩展装进当前 schema（public）→ 加密/摘要/UUID 一批函数凭空出现在 public 且默认「PUBLIC 可执行」，结构与原库不一致。上一节的 Gate 7 对比之所以要排除扩展函数，根因就是它。
+
+**改动**
+- `db/export_schema.sql`：先按 `pg_extension.extnamespace` 输出 `CREATE SCHEMA IF NOT EXISTS <扩展 schema>;`（裸库没有 extensions schema 时会失败），再输出 `CREATE EXTENSION IF NOT EXISTS %I WITH SCHEMA %I;`。
+- 生产已重新部署该函数（`CREATE OR REPLACE` + GRANT，无数据影响），实测输出：
+  `CREATE SCHEMA IF NOT EXISTS extensions;` / `CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;` / `CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;`
+
+**验证（Gate 7 复验，临时库，已删）**
+- 整库重放（结构 + `db/grants.sql`）后与生产逐行对比：**558 = 558，双向零差异**（含扩展函数，不再需要排除）。
+- 表数量 24 = 24。
+- 说明：scratch 里「public 内扩展函数 31 个」是 `pg_trgm` 正常归属（生产同样在 public），非缺陷。
+
+**遗留**：仓库里的 `db/schema.sql` 仍是旧的 v4 期基线（10 个扩展、且是老写法）。它由 dump 自动生成，本次未手工改；下次执行 `npm run db:dump` 会用新格式重写。手工恢复若直接重放 `db/schema.sql`，仍会得到旧行为——恢复请以 `export_schema()` 实时导出为准。
+
+**文档**：changelog + CHANGELOG、本节；`db/export_schema.sql` 内注释说明原因。
+
+**未提交、未推送。**
