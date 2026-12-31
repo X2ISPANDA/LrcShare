@@ -720,7 +720,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { adminApi } from '@/lib/adminApi'
-import { recomputeArtistTypes } from '@/lib/artistTypes'
 import { contactLabel, GENRE_OPTIONS } from '@/lib/constants'
 import { useUiStore } from '@/stores/ui'
 import { splitLrcToVersions, rowsToLrcText, parseLrcToRows, rowsHaveWordTags } from '@/lib/lyricLines'
@@ -1753,171 +1752,54 @@ async function recallRejected(rows: any[]) {
 }
 
 /**
- * 撤回投稿（回到待审核，测试 / 误发布用）：
- * - 先按 published_refs 回收发布产物——删本次新建的歌词版本（行表行 → lyric_versions）→
- *   删歌曲 → 删本次新建的专辑（若无其他歌引用）→
- *   删本次新建的艺术家（若无其他歌/专辑引用）；
- *   沿用的库内实体不删，只回收「本次发布新建的」。不清理的话再次通过会重复建歌/建版本
- *   注：账号体系下作者归属是登录身份，撤回不删除账号（历史 refs.contributor_id 忽略）。
- * - 投稿状态回 pending，清空 approved_at / published_refs
+ * 撤回投稿（回到待审核）：产物回收走服务端唯一实现
+ * （netlify/functions/_lib/submission-publish.mjs#recallSubmission），这里只负责交互。
+ * - 只回收本条投稿自己的歌词版本；歌上还有别人补充的版本时，歌与别人的版本原样保留；
+ * - 这首歌已无任何其它版本才整歌回收（连评论、孤儿专辑/艺术家）；
+ * - 撤回后 published_refs 收缩为 { recalled_from_song_id }，重新通过会写回同一首歌。
+ * 若这首歌还有待审的补充版本投稿，先提醒一句（不阻拦）。
  */
 async function recallSubmissions(rows: any[]) {
   if (!rows.length) {
     ElMessage.warning('没有可撤回的已通过投稿')
     return
   }
+  const songIds = [...new Set(rows.map(r => r.published_refs?.song_id).filter(Boolean))] as string[]
+  const pendingVersions = songIds.length
+    ? submissions.value.filter((s: any) => s.status === 'pending' && !s.deleted_at
+      && s.song_data?.type === 'song_version'
+      && songIds.includes(String(s.song_data?.song_id || '')))
+    : []
+  const warn = pendingVersions.length
+    ? `\n\n注意：该歌曲还有 ${pendingVersions.length} 条待审的补充版本投稿。撤回会回收本条投稿的产物；若歌曲因此被删除，那些投稿通过时将找不到目标歌曲。`
+    : ''
   const hint = rows.some(r => r.published_refs)
-    ? `将先回收其发布产物（歌词版本/歌曲/本次新建的专辑/艺术家，被其他内容引用的保留），再回到待审核`
+    ? `将回收本条投稿的发布产物（歌词版本；这首歌已无其它版本时连歌曲、孤儿专辑/艺术家一起回收），再回到待审核`
     : `将回到待审核`
   try {
-    await ElMessageBox.confirm(`确定撤回 ${rows.length} 条已通过的投稿？${hint}`, '撤回投稿', { type: 'warning' })
+    await ElMessageBox.confirm(`确定撤回 ${rows.length} 条已通过的投稿？${hint}${warn}`, '撤回投稿', {
+      type: 'warning',
+      customStyle: { whiteSpace: 'pre-line' } as any,
+    })
   } catch { return }
 
-  // ===== 预读取阶段：引用判定数据批量拉取（并行查询替代每行串行查询） =====
-  const allRefs = rows.map(r => r.published_refs || {})
-  const songIds = [...new Set(allRefs.map(f => f.song_id).filter(Boolean))] as string[]
-  const directAlbumIds = [...new Set(allRefs.map(f => f.album_id).filter(Boolean))] as string[]
-  /** 本次发布新建的歌词版本（song_version 投稿产物；撤回时先删行表行再删版本） */
-  const versionIds = [...new Set(allRefs.flatMap(f => f.lyric_version_ids || []))] as string[]
-  /** 艺术家删除候选 = 各行显式记录的新建艺术家（关系行里的库内艺术家不在删除范围） */
-  const artistDeleteIds = [...new Set(allRefs.flatMap(f => f.artist_ids || []))] as string[]
-
-  let contribRows: any[], songRows: any[], songsOfDirectAlbums: any[], albumContribDirect: any[], usageSongRows: any[], usageArtistAlbumRows: any[]
-  try {
-    ;[contribRows, songRows, songsOfDirectAlbums, albumContribDirect, usageSongRows, usageArtistAlbumRows] = await Promise.all([
-    // 删歌牵涉的艺术家（幸存者重算 types 用）
-    songIds.length ? adminApi.getAll('song_contributors', { select: 'song_id,artist_id', in: { song_id: songIds } }) : Promise.resolve([]),
-    // 本次删的歌挂的专辑（refs 未直接记 album_id 时经此反查）
-    songIds.length ? adminApi.getAll('songs', { select: 'id,album_id', in: { id: songIds } }) : Promise.resolve([]),
-    // 直引专辑的残余歌曲引用（判定专辑可删）
-    directAlbumIds.length ? adminApi.getAll('songs', { select: 'id,album_id', in: { album_id: directAlbumIds } }) : Promise.resolve([]),
-    // 直引专辑的艺术家（重算 types 用）
-    directAlbumIds.length ? adminApi.getAll('album_contributors', { select: 'album_id,artist_id', in: { album_id: directAlbumIds } }) : Promise.resolve([]),
-    // 艺术家删除候选的全部歌曲关系行（判定可删：排除本次删歌后无引用）
-    artistDeleteIds.length ? adminApi.getAll('song_contributors', { select: 'song_id,artist_id', in: { artist_id: artistDeleteIds } }) : Promise.resolve([]),
-    // 艺术家删除候选的全部专辑关系行
-    artistDeleteIds.length ? adminApi.getAll('album_contributors', { select: 'album_id,artist_id', in: { artist_id: artistDeleteIds } }) : Promise.resolve([]),
-    ])
-  } catch (e: any) {
-    ElMessage.error('撤回失败，预读取引用数据出错：' + (e?.message || e))
-    return
-  }
-
-  // 第二轮：歌曲挂载的额外专辑（refs 未直接记录的）
-  const songAlbumIds = songRows.map((s: any) => s.album_id).filter(Boolean) as string[]
-  const extraAlbumIds = [...new Set(songAlbumIds.filter(id => !directAlbumIds.includes(id)))]
-  const [songsOfExtraAlbums, albumContribExtra] = extraAlbumIds.length
-    ? await Promise.all([
-        adminApi.getAll('songs', { select: 'id,album_id', in: { album_id: extraAlbumIds } }),
-        adminApi.getAll('album_contributors', { select: 'album_id,artist_id', in: { album_id: extraAlbumIds } }),
-      ])
-    : [[], []]
-
-  const allSongsByAlbum = [...songsOfDirectAlbums, ...songsOfExtraAlbums] as any[]
-  const affectedArtists = new Set<string>([
-    ...contribRows.map((r: any) => r.artist_id),
-    ...[...albumContribDirect, ...albumContribExtra].map((r: any) => r.artist_id),
-    ...artistDeleteIds,
-  ])
-
-  // ===== 内存判定：确认本次要删的专辑 / 各艺术家与贡献者是否仍被引用 =====
-  const albumOfSong = new Map<string, string>(songRows.map((s: any) => [s.id, s.album_id].filter(Boolean) as [string, string]))
-  /** 行关联的专辑：refs 直接记录的，或经本次歌曲反查的 */
-  const rowAlbumId = (f: any) => f.album_id || albumOfSong.get(f.song_id)
-  const delSongIds = new Set(songIds)
-  const delAlbumIds = new Set<string>()
-  for (const aid of [...new Set([...directAlbumIds, ...songAlbumIds])]) {
-    const stillUsed = allSongsByAlbum.some((s: any) => s.album_id === aid && !delSongIds.has(s.id))
-    if (!stillUsed) delAlbumIds.add(aid)
-  }
-  const artistStillUsed = (aid: string) =>
-    usageSongRows.some((r: any) => r.artist_id === aid && !delSongIds.has(r.song_id)) ||
-    usageArtistAlbumRows.some((r: any) => r.artist_id === aid && !delAlbumIds.has(r.album_id))
-
-  // ===== 删除阶段：分相执行（版本 → 歌 → 专辑 → 艺术家），只做删除不再查库。
-  // 分相的原因：跨行共享实体必须等全部歌曲删完再判删，否则 FK RESTRICT 会拦住先行删除的行
+  // 逐条调服务端：产物回收失败的行保持已通过（可重试），不会出现「状态回退但产物还在」
   const failed: string[] = []
-  const rowFailed = new Set<number>()
-  const titleOf = (r: any) => r.song_data?.title || r.user_name
-  const deletedArtists = new Set<string>()
-
-  // 0) 歌词版本（song_version 投稿产物）：先删行表行，再删版本本身；失败归因到引用它的行
-  for (const vid of versionIds) {
+  let done = 0
+  for (const row of rows) {
     try {
-      await adminApi.removeWhere('song_lyric_lines', 'version_id', vid)
+      await adminApi.submissionPublish({ id: row.id, action: 'recall' })
+      done += 1
     } catch (e: any) {
-      allRefs.forEach((f, i) => { if ((f.lyric_version_ids || []).includes(vid)) rowFailed.add(i) })
-      failed.push(`歌词版本 ${vid} 行表回收失败：${e?.message || e}`)
-    }
-  }
-  for (const vid of versionIds) {
-    try {
-      await adminApi.remove('lyric_versions', vid)
-    } catch (e: any) {
-      allRefs.forEach((f, i) => { if ((f.lyric_version_ids || []).includes(vid)) rowFailed.add(i) })
-      failed.push(`歌词版本 ${vid} 回收失败：${e?.message || e}`)
+      failed.push(`「${row.song_data?.title || row.user_name}」撤回失败：${e?.message || e}`)
     }
   }
 
-  // 1) 歌曲（逐行定位失败行）；关系行随 FK CASCADE 自动清除
-  for (let i = 0; i < rows.length; i++) {
-    const refs = allRefs[i]
-    if (!refs.song_id) continue
-    try {
-      await adminApi.remove('songs', refs.song_id)
-    } catch (e: any) {
-      rowFailed.add(i)
-      failed.push(`「${titleOf(rows[i])}」歌曲回收失败：${e?.message || e}`)
-    }
-  }
-  // 2) 专辑（本次新建且无残余引用的）；失败归因到引用它的行
-  for (const aid of delAlbumIds) {
-    try {
-      await adminApi.remove('albums', aid)
-      albums.value = albums.value.filter(a => a.id !== aid)
-    } catch (e: any) {
-      allRefs.forEach((f, i) => { if (rowAlbumId(f) === aid) rowFailed.add(i) })
-      failed.push(`专辑 ${aid} 回收失败：${e?.message || e}`)
-    }
-  }
-  // 3) 新建艺术家（FK RESTRICT 兜底：判定漏了引用数据库直接拦）
-  for (const aid of artistDeleteIds) {
-    if (deletedArtists.has(aid) || artistStillUsed(aid)) continue
-    try {
-      await adminApi.remove('artists', aid)
-      deletedArtists.add(aid)
-    } catch (e: any) {
-      allRefs.forEach((f, i) => { if ((f.artist_ids || []).includes(aid)) rowFailed.add(i) })
-      failed.push(`艺术家 ${aid} 回收失败：${e?.message || e}`)
-    }
-  }
-  // 注：账号体系下作者归属是登录身份，撤回不删除账号（旧 contributors 表已归档，不再回收）
-
-  // 幸存艺术家重算 types：types 由歌曲/专辑关联派生，删歌后清掉失去作品支撑的类型
-  try {
-    await recomputeArtistTypes([...affectedArtists].filter(id => !deletedArtists.has(id)))
-  } catch (e: any) {
-    console.warn('重算艺术家类型失败:', e?.message)
-  }
-
-  // 5) 状态回待审核（回收失败的行不回——refs 仍有效，留在已通过列表可重试撤回）
-  const recallable = rows.filter((_, i) => !rowFailed.has(i))
-  for (const row of recallable) {
-    try {
-      await adminApi.update('submissions', row.id, {
-        status: 'pending',
-        approved_at: null,
-        published_refs: null,
-      })
-    } catch (e: any) {
-      failed.push(`「${row.song_data?.title || row.user_name}」状态回退失败：${e?.message || e}`)
-    }
-  }
-
-  if (failed.length) ElMessageBox.alert(`已撤回 ${recallable.length} 条；${failed.length} 条失败（详见列表）：\n${failed.join('\n')}`, '撤回结果', { type: 'warning', customStyle: { whiteSpace: 'pre-line' } as any })
-  else ElMessage.success(`已撤回 ${recallable.length} 条，回到待审核`)
+  if (failed.length) ElMessageBox.alert(`已撤回 ${done} 条；${failed.length} 条失败（详见列表）：\n${failed.join('\n')}`, '撤回结果', { type: 'warning', customStyle: { whiteSpace: 'pre-line' } as any })
+  else ElMessage.success(`已撤回 ${done} 条，回到待审核`)
   clearSelection()
   await load()
+  void adminApi.purgeSsrCache()
 }
 
 /** 批量拒绝（列表多选）：一个原因应用到所有选中投稿，逐条更新 + 发邮件 */

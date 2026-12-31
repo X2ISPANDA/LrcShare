@@ -416,6 +416,12 @@ async function syncArtistsFromSongData({ sd, newArtists, refs, artistById }) {
       throw fail(`新建艺术家 ID 与库内已有艺术家冲突：${id}（${dup.name}）`, 400, 'NEW_ARTIST_ID_REQUIRED')
     }
     nameToId[e.item.name] = id
+    if (dup) {
+      // 幂等：同名同 ID 已存在（撤回不再删艺术家，撤回后重新通过会二次提交同一批新建艺术家）
+      // 视为已创建，只登记引用，绝不重复插入（否则主键冲突让整次发布失败）
+      if (!refs.artist_ids.includes(id)) refs.artist_ids.push(id)
+      continue
+    }
     const derivedTypes = e.types?.length ? e.types : ['singer']
     const record = {
       id,
@@ -512,6 +518,108 @@ async function resolveAlbumForSong(sd, refs) {
 }
 
 // ---------------------------------------------------------------------------
+// 撤回后重新通过：把内容写回「原歌」（绝不新建）
+// ---------------------------------------------------------------------------
+
+/**
+ * 撤回（回待审核）后再通过：内容写回原歌，而不是新建第二首歌。
+ *
+ * 为什么需要：撤回只回收本条投稿的产物（版本、以及无其它版本时的歌），
+ * 但若这首歌上还有别人补充的版本，歌会保留下来；此时重新通过若走新建，
+ * 就会出现「同名两条歌」或「两人绑同一个歌 ID 后分叉」。
+ *
+ * 与建歌链同一套写入顺序：艺术家（调用方已同步）→ 专辑沿用 → 歌曲元数据 →
+ * 贡献关系 → 默认行表版本重建 → 多语言/ TTML 版本。只 PATCH 投稿里真实带上的字段。
+ * @param {{song: object, sd: object, refs: object}} params
+ * @returns {Promise<object>} refs（song_id / album_id / artist_ids）
+ */
+async function republishIntoExistingSong({ song, sd, refs }) {
+  const songId = song.id
+  // 产物引用先落 song_id：中途失败时补偿逻辑据此保留 refs（可撤回后重试），不会丢原歌指针
+  refs.song_id = songId
+
+  // 专辑：投稿没指定 ID 时沿用原歌专辑；专辑名被改过才按新名另建（避免重复专辑）
+  const albumName = String(sd.album || '').trim()
+  if (!sd.album_id && song.album_id) {
+    const albumRows = await selectRows('albums', { select: 'id,name', id: `eq.${song.album_id}`, limit: 1 })
+    const currentName = String(albumRows[0]?.name || '').trim()
+    if (!albumName || albumName === currentName) sd.album_id = song.album_id
+  }
+  const albumId = await resolveAlbumForSong(sd, refs)
+  if (albumId) refs.album_id = albumId
+
+  // 元数据：只写投稿里真实带上的字段（未带 = 保持库内原值）
+  const patch = { status: 'published' }
+  if (sd.title !== undefined) patch.title = String(sd.title || song.title || '').slice(0, 200)
+  patch.album_id = albumId || null
+  if (sd.duration !== undefined) patch.duration = sd.duration || null
+  if (sd.track !== undefined) patch.track = sd.track ? (parseInt(String(sd.track), 10) || null) : null
+  if (sd.video_url !== undefined) patch.video_url = sd.video_url || null
+  if (sd.cover !== undefined) patch.cover = sd.cover || ''
+  if (Array.isArray(sd.genres)) patch.genres = sd.genres
+  if (sd.lrc_text !== undefined) patch.lrc_text = sd.lrc_text ?? ''
+  if ('cover' in patch) await withImageBackup('songs', patch)
+  await patchRows('songs', { id: `eq.${songId}` }, patch)
+
+  // 贡献关系：中间表是唯一数据源（失败不静默——无关系行会导致前台不显示歌手）
+  try {
+    await syncSongContributors(songId, {
+      singer: (sd.artists || []).map(a => a?.id).filter(Boolean),
+      lyricist: (sd.lyricist_arr || []).map(a => a?.id).filter(Boolean),
+      composer: (sd.composer_arr || []).map(a => a?.id).filter(Boolean),
+      arranger: (sd.arranger_arr || []).map(a => a?.id).filter(Boolean),
+    })
+  } catch (e) {
+    console.warn('[submission-publish] 重新发布：贡献关系写入失败:', e?.message)
+    throw fail(`歌曲已更新但贡献关系写入失败（${e?.message}），请撤回后重试`, 500, 'PUBLISH_FAILED')
+  }
+
+  // 默认行表版本：songs 的歌词重建只在 INSERT 触发，撤回已删掉该版本，这里显式重建
+  await callRpc('rebuild_song_lyric_lines', { p_song_id: songId })
+
+  // 多语言结构化行表（与建歌链同序：先用 lrc_text 重建默认版本，再用结构化行覆盖）
+  if (Array.isArray(sd.versions) && sd.versions.length) {
+    const versions = sd.versions
+      .filter(v => v?.lrc?.trim())
+      .map(v => ({ lang: v.lang?.trim() || 'zh', kind: v.kind, rows: parseLrcToRows(v.lrc) }))
+    if (versions.length) {
+      try {
+        await saveLyricLines(songId, versions)
+      } catch (e) {
+        console.warn('[submission-publish] 重新发布：多语言版本写行表失败:', e?.message)
+        throw fail(`歌曲已更新但多语言版本写入失败（${e?.message}），请撤回后重试`, 500, 'PUBLISH_FAILED')
+      }
+    }
+  }
+
+  // TTML 版本（多版本：同语言变体；旧投稿回退单版本）
+  const ttmlVers = Array.isArray(sd.ttml_versions)
+    ? sd.ttml_versions
+    : (sd.ttml_text?.trim() ? [{ lang: '', langs: [], text: sd.ttml_text.trim() }] : [])
+  for (const v of ttmlVers) {
+    try {
+      const langs = v.langs?.length ? v.langs : detectTtmlLangs(v.text)
+      await insertRow('lyric_versions', {
+        id: 'lv_' + randomUUID().replace(/-/g, '').slice(0, 12),
+        song_id: songId,
+        format: 'ttml',
+        source: 'user',
+        ttml_text: v.text,
+        langs,
+        status: 'published',
+        is_primary: false,
+        contributor_id: song.contributor_id || null,
+      })
+    } catch (e) {
+      console.warn('[submission-publish] 重新发布：TTML 版本写入失败:', e?.message)
+      throw fail(`歌曲已更新但 TTML 版本写入失败（${e?.message}），请撤回后重试`, 500, 'PUBLISH_FAILED')
+    }
+  }
+
+  return refs
+}
+
+// ---------------------------------------------------------------------------
 // 发布（新建投稿）
 // ---------------------------------------------------------------------------
 
@@ -572,6 +680,25 @@ export async function publishSubmission({ submission, editedData, newArtists = [
 
     // 5+6. 专辑沿用/新建 + 歌曲（资料更新/补充版本无歌曲实体）
     if (!isProfile && !isVersion) {
+      // 撤回后重新通过：原歌仍在 → 写回原歌，绝不新建（否则同一首歌出现两条 / 两人绑同一歌 ID 后分叉）
+      const recalledSongId = String(submission.published_refs?.recalled_from_song_id || '').trim()
+      if (recalledSongId) {
+        const existing = await selectRows('songs', {
+          select: 'id,title,album_id,duration,track,video_url,cover,genres,lrc_text,contributor_id',
+          id: `eq.${recalledSongId}`,
+          limit: 1,
+        })
+        if (existing.length) {
+          await republishIntoExistingSong({ song: existing[0], sd, refs })
+          try {
+            await patchRows('submissions', { id: `eq.${submission.id}` }, { published_refs: refs })
+          } catch (e) {
+            console.warn('[submission-publish] 重新发布记录产物失败:', e?.message)
+          }
+          return { status: 'ok', refs, action: 'republish' }
+        }
+        // 原歌已被彻底删除：落到下面的新建链路（撤回时记的指针自然失效）
+      }
       const albumId = await resolveAlbumForSong(sd, refs)
 
       const songId = randomUUID()
@@ -966,6 +1093,58 @@ export async function applyContentUpdate({ submission, editedData, newArtists = 
 // 产物下线 / 恢复 / 级联回收
 // ---------------------------------------------------------------------------
 
+/**
+ * 一首歌上还剩多少个歌词版本（默认数任意状态；onlineOnly 只数 status='published'）。
+ * excludeIds 用于排除「本条投稿自己发布出去的版本」——判断这首歌还有没有别人的版本。
+ */
+export async function countSongVersions(songId, { onlineOnly = false, excludeIds = [] } = {}) {
+  if (!songId) return 0
+  const skip = uniq(excludeIds)
+  const query = {
+    select: 'id',
+    song_id: `eq.${songId}`,
+    ...(onlineOnly ? { status: 'eq.published' } : {}),
+    ...(skip.length ? { id: `not.in.(${skip.join(',')})` } : {}),
+  }
+  const result = await supabaseRest('lyric_versions', { query, prefer: 'count=exact' })
+  const range = result?.headers?.get?.('content-range') || ''
+  const match = String(range).match(/\/(\d+)$/)
+  if (match) return Number(match[1])
+  return Array.isArray(result?.data) ? result.data.length : 0
+}
+
+/**
+ * 该歌上「属于本条投稿账号」的歌词版本（自己创建，或系统默认 contributor_id 为空）。
+ * 别人补充到这首歌的版本一律不算——撤回/删除都不得动别人的版本。
+ */
+async function listOwnVersionIds(songId, ownerId) {
+  if (!songId) return []
+  const owner = String(ownerId || '').trim()
+  const rows = await selectRows('lyric_versions', {
+    select: 'id',
+    song_id: `eq.${songId}`,
+    ...(owner
+      ? { or: `(contributor_id.is.null,contributor_id.eq.${owner})` }
+      : { contributor_id: 'is.null' }),
+  })
+  return rows.map(r => r.id).filter(Boolean)
+}
+
+/**
+ * 本条投稿「自己发布出去」的歌词版本：
+ * - 补充版本投稿：published_refs.lyric_version_ids 就是精确名单；
+ * - 建歌投稿：published_refs 只记 song_id（版本随歌级联），按贡献者归属到歌上枚举。
+ * 撤回 / 彻底删除 / 下线都按这份名单操作，避免把别人补充的版本一起带走。
+ */
+export async function listSubmissionVersionIds(submission) {
+  const refs = (submission && submission.published_refs) || {}
+  const fromRefs = uniq(refs.lyric_version_ids)
+  if (!refs.song_id) return fromRefs
+  const ownerId = submission.contributor_id || submission.submitter_account_id || null
+  const owned = await listOwnVersionIds(refs.song_id, ownerId)
+  return uniq([...owned, ...fromRefs])
+}
+
 /** 已发布内容下线/上线（删除进垃圾箱 = 下线；恢复 = 上线）。数据保留，评论保留。 */
 export async function setArtifactsVisibility(refs, online) {
   const f = refs || {}
@@ -1134,4 +1313,74 @@ export async function purgeSubmission(submission) {
   }
   await deleteRows('submissions', { id: `eq.${submission.id}` })
   return { failed }
+}
+
+/**
+ * 撤回一条已通过投稿，回到待审核（审核端纠错 / 发布流程自测）。
+ *
+ * 与「彻底删除」的区别：只回收本条投稿的发布产物并打回 pending，供重新审核；
+ * 规则（撤回/删除一律只动自己的版本）：
+ *   - 修改申请（update）：没有发布产物，只回退状态；
+ *   - 建歌投稿：只回收自己的版本；这首歌**已无其它版本**才删歌（连评论）并回收孤儿专辑/艺术家；
+ *     歌上还有别人补充的版本时，歌与别人的版本原样保留——删歌会把别人的版本一起级联掉；
+ *   - 补充版本投稿：只删本条投稿创建的版本，歌绝不删（歌不是它建的）。
+ * 撤回后 published_refs 收缩为 { recalled_from_song_id }：记住原歌，
+ * 重新通过时写回同一首歌（改元标签＝覆盖这首歌），原歌已被彻底删除时才新建。
+ * @param {object} submission 投稿行（数据库原文）
+ */
+export async function recallSubmission(submission) {
+  const id = submission?.id
+  const refs = submission?.published_refs || {}
+
+  if (submission?.type === 'update') {
+    await patchRows('submissions', { id: `eq.${id}` }, {
+      status: 'pending',
+      approved_at: null,
+      published_refs: null,
+    })
+    return { status: 'ok', mode: 'status-only', song_id: null }
+  }
+
+  const songId = refs.song_id || null
+  const refsVersionIds = uniq(refs.lyric_version_ids)
+  let failed = []
+  let songRemoved = false
+
+  if (songId) {
+    // 归属兜底：历史匿名投稿没有 submitter_account_id 时，用歌曲创建者判定「自己的版本」
+    const songRow = (await selectRows('songs', { select: 'id,contributor_id', id: `eq.${songId}`, limit: 1 }))[0] || null
+    const ownerId = submission.contributor_id || submission.submitter_account_id || songRow?.contributor_id || null
+    const ownVersionIds = await listSubmissionVersionIds({ ...submission, contributor_id: ownerId })
+    const others = await countSongVersions(songId, { excludeIds: ownVersionIds })
+    if (others === 0) {
+      // 歌上没有别人的版本：整歌回收（评论一并删）+ 孤儿专辑/艺术家
+      ;({ failed } = await removePublishedArtifacts(
+        { ...refs, lyric_version_ids: ownVersionIds },
+        { deleteComments: true },
+      ))
+      songRemoved = true
+    } else {
+      // 歌上还有别人的版本：只回收自己的版本，歌与别人的版本原样保留
+      ;({ failed } = await removePublishedArtifacts({ lyric_version_ids: ownVersionIds }))
+    }
+  } else if (refsVersionIds.length) {
+    // 补充版本投稿：只删本条投稿创建的版本，绝不删歌
+    ;({ failed } = await removePublishedArtifacts({ lyric_version_ids: refsVersionIds }))
+  }
+
+  if (failed.length) {
+    // 产物回收失败：状态与 refs 都不动，留在已通过可重试（避免「状态回退但产物还在」的半截状态）
+    throw fail(`产物回收失败，已保留投稿状态：${failed.join('；')}`, 500, 'RECALL_FAILED')
+  }
+
+  await patchRows('submissions', { id: `eq.${id}` }, {
+    status: 'pending',
+    approved_at: null,
+    published_refs: songId ? { recalled_from_song_id: songId } : null,
+  })
+  return {
+    status: 'ok',
+    mode: songRemoved ? 'recalled' : 'recalled-keep-song',
+    song_id: songId,
+  }
 }

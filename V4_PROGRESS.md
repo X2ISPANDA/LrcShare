@@ -1840,3 +1840,37 @@ E2E 清单结果：
 **文档**：changelog + CHANGELOG、本节；`db/export_schema.sql` 内注释说明原因。
 
 **未提交、未推送。**
+
+---
+
+### 2027-01-01 · 撤回/删除的多版本保护 + 撤回后写回原歌（全站审核 F4 + F5）
+
+**问题（两个入口同一个根因）**
+- 后台「撤回」按 `published_refs.song_id` **无条件删歌**（`SubmissionsView.vue` 旧 `recallSubmissions`，`delSongIds` 含全部 song_id），歌上若已有别人补充并通过的版本，会随歌曲级联**物理删除**，别人的投稿行变成指向已删歌的孤儿。
+- 用户侧「彻底删除」同样按 `refs.song_id` 无条件删歌（`account-submissions.mjs#handlePurge` → `purgeSubmission` → `removePublishedArtifacts`），同一坑的另一个入口。
+- 撤回把 `published_refs` 清成 `null`，原歌 ID 丢失；两个人绑同一个歌 ID 时，后撤回/恢复的一方会误走新建歌。
+- 撤回的级联删除在前端另写了一份（约 160 行），与服务端 `removePublishedArtifacts` 行为不一致（前端不删评论）。
+
+**改动（收敛到服务端唯一实现）**
+- `_lib/submission-publish.mjs`
+  - 新增 `countSongVersions(songId, { onlineOnly, excludeIds })`：从 `account-submissions.mjs` 上移并支持排除自己的版本（删除本地副本 + 随之无用的 `countFromHeaders`）。
+  - 新增 `listSubmissionVersionIds(submission)`（导出）与内部 `listOwnVersionIds`：补充版本投稿按 `refs.lyric_version_ids`，建歌投稿按「`contributor_id` 为空或本人」枚举，**判别人的版本时口径统一**。
+  - 新增 `recallSubmission(submission)`：撤回唯一实现。update 类只回退状态；建歌类只回收自己的版本，**歌上还有别人的版本就不动歌**，已无其它版本才整歌回收（连评论 + 孤儿专辑/艺术家）；补充版本类只删本条投稿创建的版本、绝不删歌。产物回收失败 → 500 + 不动状态（可重试）。成功后 `published_refs` 收缩为 `{ recalled_from_song_id }`。
+  - 新增 `republishIntoExistingSong`：撤回后重新通过时写回原歌（专辑沿用、元数据只写投稿真实带上的字段、贡献关系、`rebuild_song_lyric_lines` 重建默认版本、多语言/TTML 版本），`publishSubmission` 命中 `recalled_from_song_id` 且歌仍在库时走它，否则走原新建链路。
+  - `syncArtistsFromSongData` 幂等化：同名同 ID 已存在则跳过插入（撤回不删艺术家后，再次通过会重复提交同一批新建艺术家，原逻辑会主键冲突）。
+- `account-submissions.mjs`：整行删除只在自己版本之外还有别人的**上线**版本时改为「只下线自己的版本」；恢复对称；整行彻底删除在歌上还有别人**任意状态**版本时只删自己的版本与投稿行（`song_kept: true`）。
+- `admin-submission-publish.mjs`：新增 `action: 'recall'`（仅 approved，否则 409）。
+- `SubmissionsView.vue`：`recallSubmissions` 删掉 160 行自研级联，改为逐条调服务端 `recall`；撤回前若该歌还有**待审的补充版本投稿**（用列表已加载的 `submissions` 在内存里筛，不额外查库）弹框提醒，不阻拦；撤回后清 SSR 缓存。
+
+**验证（已做）**
+- `node --check`：三个服务端文件通过；`npm run type-check`：通过。
+- 代码级核对：撤回/删除/恢复三条链的版本枚举都走同一对函数；`purgeSubmission` 的孤儿清理未改。
+
+**未覆盖（原因 + 风险）**
+- 端到端未跑：本机 15432/8001/9998 隧道不通、且无站长口令，后台写路径无法自测。**风险＝撤回/重新通过的真实写库路径未实测**。
+- 历史匿名投稿（`submitter_account_id` 与 `contributor_id` 均为空）撤回时，版本归属只能按歌曲 `contributor_id` 兜底；仍无法判定时宁可保留歌（不删），重新通过会往旧歌补一个版本，可能出现重复歌词版本。属已知边界，未做特殊处理。
+- 撤回后若该投稿被「拒绝」，产物已回收、无残留；但**撤回后重新通过失败**时按现有补偿规则留在已通过（refs 指向部分更新的原歌），需人工撤回重试。
+
+**文档**：`运维手册.md` 10.2 新增三行（撤回唯一实现 / 版本归属判定 / 撤回后写回原歌）；本节；changelog。
+
+**未提交、未推送。**

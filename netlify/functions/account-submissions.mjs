@@ -35,6 +35,8 @@ import { getSmtp } from './_lib/smtp-config.mjs'
 import { supabaseRest } from './_lib/supabase-rest.mjs'
 import { buildLyricSubmission } from './_lib/submission-payload.mjs'
 import {
+  countSongVersions,
+  listSubmissionVersionIds,
   purgeSubmission,
   removePublishedArtifacts,
   setArtifactsVisibility,
@@ -115,13 +117,6 @@ function publishedRefsOf(row) {
 function publishedVersionIdsOf(row) {
   const ids = publishedRefsOf(row).lyric_version_ids
   return Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && id) : []
-}
-
-/** 解析 Content-Range 头的总数（形如 0-0/404）；解析失败返回 null */
-function countFromHeaders(headers) {
-  const range = headers.get('content-range') || ''
-  const match = range.match(/\/(\d+)$/)
-  return match ? Number(match[1]) : null
 }
 
 /** 任一值缺失则总数不可信，返回 null（前端不显示角标） */
@@ -810,17 +805,6 @@ async function buildLegacyPublishedDraft(songId, versionId, accountId) {
   }
 }
 
-/** 该歌还剩多少个歌词版本（任意状态）／多少个上线版本（status='published'） */async function countSongVersions(songId, onlineOnly = false) {
-  if (!songId) return 0
-  const result = await supabaseRest('lyric_versions', {
-    query: { select: 'id', song_id: `eq.${songId}`, ...(onlineOnly ? { status: 'eq.published' } : {}), limit: 1 },
-    prefer: 'count=exact',
-  })
-  const counted = countFromHeaders(result.headers)
-  if (counted != null) return counted
-  return Array.isArray(result.data) ? result.data.length : 0
-}
-
 /** 歌曲当前状态（不存在返回 null） */
 async function loadSongStatus(songId) {
   if (!songId) return null
@@ -1297,7 +1281,7 @@ async function handleRequestDelete({ accountId, account, body }) {
     if (version.status === 'withdrawn') throw badRequest('该歌词版本已在垃圾箱')
     // 单版本下线：只改该版本状态，投稿行保持在线（其它版本不受影响）
     await setArtifactsVisibility({ lyric_version_ids: [versionId] }, false)
-    const online = await countSongVersions(version.song_id, true)
+    const online = await countSongVersions(version.song_id, { onlineOnly: true })
     const songOffline = online === 0
     if (songOffline) await setArtifactsVisibility({ song_id: version.song_id }, false)
     await purgeRenderCache(cachePathsOf({ refs: row.published_refs, songId: version.song_id || parentSongId }))
@@ -1309,8 +1293,18 @@ async function handleRequestDelete({ accountId, account, body }) {
   // 删除/恢复都不得改动歌曲上下线状态
   const ownsArtifacts = row.type !== 'update'
   if (wasPublished && ownsArtifacts) {
-    // 已发布产物立刻下线（数据保留，评论保留；恢复时重新上线）
-    await setArtifactsVisibility(row.published_refs, false)
+    // 已发布产物立刻下线（数据保留，评论保留；恢复时重新上线）。
+    // 歌上还有别人的上线版本时只下线自己的版本——整歌置 draft 会把别人补充的版本一起藏掉。
+    const refs = publishedRefsOf(row)
+    const ownVersionIds = await listSubmissionVersionIds(row)
+    const othersOnline = refs.song_id
+      ? await countSongVersions(refs.song_id, { onlineOnly: true, excludeIds: ownVersionIds })
+      : 0
+    if (refs.song_id && othersOnline > 0) {
+      await setArtifactsVisibility({ lyric_version_ids: ownVersionIds }, false)
+    } else {
+      await setArtifactsVisibility(row.published_refs, false)
+    }
   }
   // 删除是作者权利：不设审核（产物下线、投稿行进垃圾箱，用户可自行恢复或彻底删除）
   const patch = {
@@ -1368,7 +1362,13 @@ async function handleRestore({ accountId, body }) {
 
   const target = STATUS.has(row.deleted_from_status) ? row.deleted_from_status : 'approved'
   if (target === 'approved' && row.type !== 'update') {
-    await setArtifactsVisibility(row.published_refs, true)
+    // 与删除对称：删除时若因「歌上还有别人的上线版本」只下线了自己的版本，恢复时也要一并上线
+    const refs = publishedRefsOf(row)
+    const ownVersionIds = await listSubmissionVersionIds(row)
+    await setArtifactsVisibility({
+      song_id: refs.song_id || null,
+      lyric_version_ids: [...new Set([...(refs.lyric_version_ids || []), ...ownVersionIds])],
+    }, true)
   }
   await supabaseRest('submissions', {
     method: 'PATCH',
@@ -1424,6 +1424,26 @@ async function handlePurge({ accountId, body }) {
     throw badRequest('删除申请审核中，请等待审核或先恢复', 409, 'DELETE_PENDING_REVIEW')
   }
   const parentSongId = row.type === 'update' ? (row.target_song_id || row.song_data?.target_song_id) : row.song_data?.song_id
+  // 整歌级联只在「歌上没有别人任何版本的残留」时执行；别人补充过版本 → 只彻底删本条投稿自己的版本与投稿行，
+  // 歌和别人的版本原样保留（按 refs.song_id 直接删歌会随 FK CASCADE 把别人的版本一起物理删掉）。
+  const refs = publishedRefsOf(row)
+  if (row.type !== 'update' && refs.song_id) {
+    const ownVersionIds = await listSubmissionVersionIds(row)
+    const others = await countSongVersions(refs.song_id, { excludeIds: ownVersionIds })
+    if (others > 0) {
+      const { failed } = await removePublishedArtifacts({ lyric_version_ids: ownVersionIds })
+      if (failed.length) {
+        throw badRequest(`产物回收失败，已保留投稿记录：${failed.join('；')}`, 500, 'PURGE_FAILED')
+      }
+      await supabaseRest('submissions', {
+        method: 'DELETE',
+        query: { id: `eq.${row.id}` },
+        prefer: 'return=minimal',
+      })
+      await purgeRenderCache(cachePathsOf({ refs, songId: parentSongId }))
+      return json({ success: true, data: { purged: true, song_kept: true } })
+    }
+  }
   await purgeSubmission(row)
   await purgeRenderCache(cachePathsOf({ refs: row.published_refs, songId: parentSongId }))
   return json({ success: true, data: { purged: true } })

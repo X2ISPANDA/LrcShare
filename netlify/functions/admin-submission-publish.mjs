@@ -8,6 +8,7 @@
  *   { id, action: 'content-update', edited_data }                通过并落库一条修改申请（type=update，只改既有版本）
  *   { id, action: 'finalize-delete' }                            确认删除申请（产物已在提交时下线，只定稿状态）
  *   { id, action: 'reject-delete' }                              拒绝删除申请（产物恢复上线）
+ *   { id, action: 'recall' }                                     撤回已通过投稿（回收本条产物 → 回到待审核）
  * 返回: { success: true, data: { status: 'ok' | 'stale', refs, action } }
  *
  * 为什么单独建端点：发布链（建艺术家/专辑/歌曲/歌词版本/贡献关系 + 补偿回滚）
@@ -15,7 +16,7 @@
  * 前端只保留表单交互与提示。鉴权与 admin-cache-purge 同口径（调 /auth/v1/user 验证 JWT）。
  */
 import { supabaseRest } from './_lib/supabase-rest.mjs'
-import { applyContentUpdate, publishSubmission, setArtifactsVisibility } from './_lib/submission-publish.mjs'
+import { applyContentUpdate, publishSubmission, recallSubmission, setArtifactsVisibility } from './_lib/submission-publish.mjs'
 
 // 管理端鉴权统一到 _lib/admin-guard.mjs（唯一实现：Supabase JWT + app_metadata.role === 'admin'）
 import { assertAdmin } from './_lib/admin-guard.mjs'
@@ -144,6 +145,15 @@ export default async (req) => {
         prefer: 'return=minimal',
       })
       return json(req, 200, { success: true, data: { status: 'ok', refs: {} } })
+    }
+
+    if (body.action === 'recall') {
+      // 撤回 = 回收本条投稿的发布产物（只动自己的版本）→ 投稿回待审核，重新通过时写回同一首歌
+      if (submission.status !== 'approved') {
+        return json(req, 409, { success: false, error: '只有已通过的投稿可以撤回' })
+      }
+      const result = await recallSubmission(submission)
+      return json(req, 200, { success: true, data: result })
     }
 
     return json(req, 400, { success: false, error: `未知 action: ${body.action}` })
