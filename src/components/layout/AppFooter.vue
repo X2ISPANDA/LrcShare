@@ -21,7 +21,7 @@
         <RouterLink to="/contributors" class="hover:text-white">贡献者</RouterLink>
         <RouterLink to="/links" class="hover:text-white">友链</RouterLink>
         <RouterLink to="/support" class="hover:text-white">赞助</RouterLink>
-        <RouterLink to="/docs" class="hover:text-white">开发文档</RouterLink>
+        <RouterLink to="/schema" class="hover:text-white">数据结构</RouterLink>
         <a href="https://api.lrcshare.com/docs/" target="_blank" rel="noopener" class="hover:text-white">API</a>
         <RouterLink to="/admin" class="hover:text-white">管理后台</RouterLink>
       </div>

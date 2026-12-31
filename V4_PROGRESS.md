@@ -1203,3 +1203,36 @@ E2E 清单结果：
 
 
 
+
+### 2026-12-31 · 数据结构页 `/schema`：库结构拓扑 + 变更时间线（替代手写开发文档）
+
+**背景**：`sql/*.md` 的开发文档靠手写维护，写完就过期，且真正有价值的信息是「每次库怎么变、为什么变」——静态文档既记不全也无人更新。原 `/docs`（`DocsView` / `DocView` + `src/lib/docs.ts` 内联 `sql/*.md`）整体下线。
+
+**方案**：拓扑（当前状态，从库直读）+ 时间线（变更历史，从 SQL 头部注释与 git 提取）双视图联动，路径 `/schema`，菜单名「数据结构」。
+规矩落进 `AGENTS.md` 5.4 / 5.5：`sql/*.sql` 头部四段注释就是该脚本唯一的开发文档，不再要求另写 `.md`；历史脚本没有独立 `.md` 属正常状态，不补。
+
+**生成链路（构建期，不查线上库）**
+1. `sql/schema-graph.sql`：只读导出 `public` + `identity` 的表 / 列 / 主键 / 索引 / 外键 / 函数；函数 → 表用 `prosrc ~* '\m表名\M'` 近似识别。**排除扩展自带函数**（`pg_depend.deptype='e'`），否则 `pg_trgm` 的 34 个 `gtrgm_*` / `similarity*` / `word_similarity*` 会淹没业务函数（实测 86 → 55）。
+2. `deploy/server/ops/gen-schema-graph.sh`：`docker exec psql` 导出 → node 校验 JSON 合法 → 落盘 `src/data/schema-graph.json`，输出 `SCHEMA_GRAPH_OK bytes=N`。
+3. `scripts/gen-schema-history.mjs`：解析 `sql/*.sql` 头部注释 + `git log --follow --reverse`，输出 `src/data/schema-history.json`（46 条，全部有标题与日期，29 条识别出涉及的表）。
+4. `deploy/server/ops/deploy.sh`：`0/9` 同步列表加入 `gen-schema-graph.sh`；新增 `2.5/9 数据结构快照`，两项生成失败都不阻断构建（页面退回仓库基线）。
+
+**前端（`@vue-flow/core`，懒加载）**
+- `src/lib/schemaGraph.ts`（唯一装配实现）：`?raw` 读两份 JSON 再 `JSON.parse`（仓库未开 `resolveJsonModule`，直接 import 会 TS2732，开它又会让 TS 为 70 KB 字面量生成巨型推断类型）；解析失败降级为空数据并 `console.warn`，时间线仍可用。域分组（账号体系 / 歌词内容 / 投稿与分享 / 评论互动 / 站务内容 / 开放 API / 运维配置）显式声明，未列入的表落「其它」域，不会凭空消失。
+- 布局确定性生成：按域纵向装箱，每列最多 11 行，新域前空一行放标签——「一域一列」会把图拉成 8 列超宽条，默认缩放下字看不清。
+- `src/components/schema/SchemaCanvas.vue`：`v-if="hydrated"` 挂载后才渲染画布（VueFlow 依赖 `ResizeObserver` 与真实 DOM 测量，SSR 阶段只输出占位），`nodes-initialized` 后再 `fitView`，自带放大 / 缩小 / 适应三个按钮。
+- `src/components/schema/SchemaTimeline.vue`：`el-timeline`（零新增依赖）。
+- `src/views/SchemaView.vue`：双向联动——点表节点高亮一圈邻居并把时间线筛到「只看这张表」；点时间线条目在左侧高亮该次改动涉及的全部表。
+- 路由与入口：`src/router/index.ts` 删除 `docs` / `docs/:slug`，新增 `schema`；`AppNavbar.vue`、`AppFooter.vue` 的「开发文档」改「数据结构」；`vite.config.ts` 删除 `sql/*.md` → `/docs/:slug` 的 SSG 路由生成（连同 `readdirSync` 导入）。
+- 删除 `src/views/DocsView.vue`、`src/views/DocView.vue`、`src/lib/docs.ts`。`sql/*.md` 作为历史存档保留，不再被打进产物。
+
+**验证**
+- `npm run type-check` 通过；`npm run build:client` 通过（`SchemaView` chunk 300.96 kB / gzip 80.60 kB）。
+- 浏览器实测（`http://localhost:17321/schema`）：4 列 × 11 行布局、7 个域标签与最近表节点最小间距 11 px 无重叠、节点文字可读；点 `songs` 后筛选芯片出现且时间线 46 → 2 条；开「显示函数节点」后 55 个函数节点出现在表网格下方；点时间线条目后非相关表 `opacity: 0.18` 淡化；控制台无 error。
+- 快照实测：35 张表（public 24 + identity 11）、55 个函数、72 KB 合法 JSON。
+
+**遗留 / 下一步**
+- `sql/*.sql` 里 17 份老脚本的表识别为空（头部注释没有 `CREATE/ALTER TABLE` 字面量），时间线条目点开后左侧不会高亮；属近似提取的已知限制，不回填脚本内容。
+- 函数 → 表依赖按 `prosrc` 匹配表名，动态拼接 SQL 的函数会漏判（页面已注明）。
+- 旧 `/docs/*` 链接直接 404（未做 301 重定向）；如需保留外部收录，可在 Nginx 加 `location ^~ /docs/ { return 301 /schema; }`。
+- `schema-graph.json` 需与 `schema-history.json` 一样入库作为基线，否则本地构建 / Actions 构建（无库可读）时 import 失败。

@@ -5,6 +5,8 @@
 --       与库实时一致的结构快照（表 / 列 / 外键 / 索引 / 函数 / 函数引用表）。
 -- 为什么改：手写文档会与库漂移；本脚本从系统表直读，永远不会过期。
 -- 改了什么：只读查询，不修改任何对象；输出单行 JSON（json_build_object）。
+--           函数清单排除扩展自带成员（pg_depend.deptype='e'），否则 pg_trgm 的
+--           gtrgm_* / similarity* / word_similarity* 等 34 个扩展函数会混进拓扑。
 -- 影响面：deploy.sh 在构建前调用，产物写入 src/data/schema-graph.json，
 --         前端 /schema 路由懒加载消费；不参与线上请求链路。
 --
@@ -67,6 +69,11 @@ fn AS (
     FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname = 'public'
+     -- 排除扩展自带函数：它们不是本站业务逻辑，混进拓扑只会淹没真正的业务函数
+     AND NOT EXISTS (
+       SELECT 1 FROM pg_depend d
+        WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
+     )
 )
 SELECT json_build_object(
   'generatedAt', now(),

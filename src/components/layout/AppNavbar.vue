@@ -155,7 +155,7 @@ const navItems: NavItem[] = [
   { to: '', label: '搜索', action: 'search' },
   { to: '/posts', label: '逼逼' },
   { to: '/changelog', label: '更新日志' },
-  { to: '/docs', label: '开发文档' },
+  { to: '/schema', label: '数据结构' },
   { to: '/music-shares', label: '歌曲分享' },
   { to: '/account/submit', label: '我要投稿' },
   { to: '/support', label: '赞助' },

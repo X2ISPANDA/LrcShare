@@ -1,5 +1,4 @@
 import { fileURLToPath, URL } from 'node:url'
-import { readdirSync } from 'node:fs'
 import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
@@ -120,7 +119,8 @@ export default defineConfig(({ mode }) => {
     // vite-ssg：动态路由实体清单（构建时执行）。
     // paths 含未解析的路由模式（如 song/:id）与空串，需过滤后与实体页合并；
     // /admin 与账号相关页面为纯 SPA，排除预渲染，避免固化加载态或私有状态。
-    // 站内开发文档（/docs/:slug）：slug 构建期从 sql/ 目录的 md 文件名派生，不依赖数据库。
+    // 站内数据结构页（/schema）：拓扑与时间线都是仓库内的构建期 JSON 产物，
+    // 不走数据库，因此不需要在这里补实体路由。
     ssgOptions: {
       includedRoutes: async paths => [
         ...paths.filter(p => {
@@ -135,9 +135,6 @@ export default defineConfig(({ mode }) => {
             && !path.startsWith('/r/') && !path.startsWith('/verify-email')
             && path !== '/invite' && !path.startsWith('/account')
         }),
-        ...readdirSync(fileURLToPath(new URL('./sql', import.meta.url)))
-          .filter(f => f.endsWith('.md'))
-          .map(f => `/docs/${f.replace(/\.md$/, '')}`),
         ...(await collectDynamicRoutes(env)),
       ],
     },

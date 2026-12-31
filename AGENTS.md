@@ -209,6 +209,8 @@ npm run build            # SSG 全量（会抓数据，慢）
 - **当前结构**：`/schema` 页自动生成（读 `information_schema` / `pg_constraint` / `pg_proc`），不手工维护。
 - **变更历史**：从 `sql/*.sql` 头部注释 + `git log` 自动提取，不手工维护。
 - 历史脚本（10、26–45、49–51 等）没有独立 `.md` 属正常状态，**不补**；它们的变更记录由上述时间线承载。
+- 两份产物 `src/data/schema-graph.json` / `schema-history.json` **必须入库当基线**：服务器构建前会重新生成，但本地与 Actions 构建读不到库时只能用它。
+- 原 `/docs`（`DocsView` / `DocView` / `src/lib/docs.ts`）已下线；`sql/*.md` 仅作历史存档，不再打进产物。
 
 ## 6. 坑速查（详细在运维手册 9.2）
 
@@ -254,6 +256,7 @@ npm run build            # SSG 全量（会抓数据，慢）
 | SSR | `deploy/web.mjs` |
 | 开放 API | `deploy/open-api.mjs` |
 | 数据库结构与迁移 | `db/schema.sql`、`sql/` |
+| 数据结构页 `/schema`（拓扑 + 时间线） | `src/lib/schemaGraph.ts`（唯一装配）、`sql/schema-graph.sql`、`scripts/gen-schema-history.mjs`、`deploy/server/ops/gen-schema-graph.sh` |
 | 站点状态接口 / 关于页状态卡 | `netlify/functions/status.mjs`、`src/components/SystemStatus.vue` |
 | 健康巡检与告警 | `deploy/server/ops/health-check.sh`、`deploy/server/ops/alert.sh` |
 

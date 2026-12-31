@@ -23,8 +23,9 @@ export default <RouteRecordRaw[]>[
       { path: 'posts', name: 'posts', component: () => import('@/views/PostsView.vue') },
       { path: 'post/:slug', name: 'post', component: () => import('@/views/PostView.vue') },
       { path: 'changelog', name: 'changelog', component: () => import('@/views/ChangelogView.vue') },
-      { path: 'docs', name: 'docs', component: () => import('@/views/DocsView.vue') },
-      { path: 'docs/:slug', name: 'doc', component: () => import('@/views/DocView.vue') },
+      // 数据结构（拓扑 + 变更时间线）：替代原手写开发文档 /docs，
+      // 结构快照与时间线均为构建期产物，见 src/lib/schemaGraph.ts
+      { path: 'schema', name: 'schema', component: () => import('@/views/SchemaView.vue') },
       { path: 'links', name: 'links', component: () => import('@/views/LinksView.vue') },
       { path: 'about', name: 'about', component: () => import('@/views/AboutView.vue') },
       { path: 'support', name: 'support', component: () => import('@/views/SupportView.vue') },
