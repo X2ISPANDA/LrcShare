@@ -1378,3 +1378,25 @@ E2E 清单结果：
 **未覆盖**
 - 未在真机（iOS Safari / Android Chrome）上验证，只在桌面 Chrome 的设备指标仿真下测过；滚动隐藏地址栏导致的视口抖动未覆盖。
 
+
+### 2026-12-31 · 部署事故：SSR 模板引用的 client 入口从未发布到源站（前端改动"不生效"的根因）
+
+**现象**：改完 `/schema` 布局与表节点宽度并部署成功后，线上仍表现为「时间线全长、无滚动条、节点名仍被截断」，用户判断"越改越回去"。
+
+**排查与根因**
+1. 线上已部署 `ffeb2df`（`/opt/lrcshare/DEPLOYED_COMMIT` 06:47:50Z），HTML 里 aside 的 class 已是新版（无 `lg:max-h-[calc(100vh-6rem)]`），但页面运行时不设置 `max-height`。
+2. 浏览器实际加载 `/assets/index.ssr-D9g1f-i4.js` → `/assets/SchemaView-D201lpFm.js`；而 **源站 `prod/assets/` 里 `index.ssr*` 数量为 0**，直连源站 `127.0.0.1:8080/assets/index.ssr-D9g1f-i4.js` 返回 **404**。
+3. 这两个文件真实位于 `dist-<时间戳>/client/assets/`，而 `deploy.sh` 的 `7/9` 步是 `rsync --exclude 'client/'` → **SSR 模板（`dist/client/index.ssr.html`）引用的入口与懒加载 chunk 从未发布到 `/srv/lrcshare/prod/assets/`**。
+4. 公网入口却返回 200（192 KB 正确 JS）→ 是 **Cloudflare 缓存**在兜底。于是浏览器拿到 CF 里的旧 JS、配上 SSR 渲染的新 HTML，界面呈现为"改了没生效"。
+
+**改了什么**（`deploy/server/ops/deploy.sh` 的 `7/9`）
+- 保留原 rsync（`--delete` + 排除 `client/`），在其后追加 `rsync -a "$SRC/dist/client/assets/" "$PROD/assets/"`（**不带 `--delete`**，只合并覆盖同名文件），并打印合并文件数。
+
+**后续动作**
+- 重新部署使 `prod/assets/index.ssr-*.js` 与 `SchemaView-*.js` 真正就位；
+- 用 Cloudflare API 清理该 zone（`lrcshare.com`）缓存，避免同名 URL 继续命中旧内容；
+- 验证源站 entry 200 + 页面 aside 出现 `max-height` inline、两栏底边齐平。
+
+**教训（已写入运维手册 4.1）**
+- 判断"前端改动是否生效"必须先看源站文件是否存在、再看 CF 缓存，不能只看"部署成功"。
+- CF 缓存本身必须开（静态资源带 content hash 时天然不误伤）；本次是"缓存把 404 盖住了"，属源站发布缺失。

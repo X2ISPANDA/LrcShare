@@ -101,6 +101,14 @@ echo "    dist -> $(readlink "$SRC/dist")"
 
 echo '--- 7/9 发布静态产物 ---'
 rsync -a --delete --exclude 'client/' --exclude 'server/' "$SRC/dist/" "$PROD/"
+# SSR 渲染用的模板 dist/client/index.ssr.html 引用的入口与懒加载 chunk 位于 dist/client/assets/，
+# 上面的 rsync 排除了 client/，于是浏览器请求 /assets/index.ssr-*.js 在源站一直是 404，
+# 只靠 Cloudflare 缓存兜底——缓存一过期全站 JS 就没（2026-12-31 定位：新 HTML + 旧 JS 混跑，
+# 前端改动看着"不生效"）。这里不带 --delete，只把 client 的 assets 合并进 prod/assets。
+if [ -d "$SRC/dist/client/assets" ]; then
+  rsync -a "$SRC/dist/client/assets/" "$PROD/assets/"
+  echo "    client assets 已合并 $(ls "$SRC/dist/client/assets" | wc -l) 个文件"
+fi
 echo "    $PROD $(du -sh "$PROD" | cut -f1) / $(find "$PROD" -name '*.html' | wc -l) html"
 
 echo '--- 8/9 版本标记 ---'
