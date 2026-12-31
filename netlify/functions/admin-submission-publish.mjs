@@ -30,7 +30,11 @@ function corsHeaders(req) {
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   }
-  if (ALLOWED_ORIGIN.test(origin)) h['Access-Control-Allow-Origin'] = origin
+  if (ALLOWED_ORIGIN.test(origin)) {
+    h['Access-Control-Allow-Origin'] = origin
+    // 后台鉴权已改为 Better Auth 会话 cookie，跨域回源时必须允许携带凭证
+    h['Access-Control-Allow-Credentials'] = 'true'
+  }
   return h
 }
 const json = (req, status, body) => new Response(JSON.stringify(body), { status, headers: corsHeaders(req) })

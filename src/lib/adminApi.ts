@@ -100,12 +100,11 @@ function isAliyunOssUrl(v: string): boolean {
 async function backupImageUrl(url: string): Promise<string> {
   const fcUrl = import.meta.env.VITE_IMAGE_BACKUP_URL as string | undefined
   if (!fcUrl) throw new Error('未配置 VITE_IMAGE_BACKUP_URL，图片灾备已跳过')
-  const { data: { session } } = await supabase.auth.getSession()
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`
+  // 后台鉴权走 Better Auth 会话 cookie（_lib/admin-guard.mjs），不再传 Supabase token
   const res = await fetch(fcUrl, {
     method: 'POST',
-    headers,
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ url }),
   })
   const json = await res.json().catch(() => ({}))
@@ -394,12 +393,12 @@ export const adminApi = {
    * @param body action: list | update | contact-emails | profile-update | profile-clear | legacy-list | invite-create | invite-send-email | invite-revoke
    */
   async callAdminAccounts<T = any>(body: Record<string, unknown>): Promise<T> {
-    const { data: { session } } = await supabase.auth.getSession()
-    if (!session?.access_token) throw new Error('管理员登录已失效')
     const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
+    // 后台鉴权走 Better Auth 会话 cookie（_lib/admin-guard.mjs），不再传 Supabase token
     const response = await fetch(`${base}/api/admin/accounts`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })
     const result = await response.json().catch(() => ({}))
@@ -428,12 +427,12 @@ export const adminApi = {
     if (!base) return { success: true, skipped: true, reason: '未配置邮件服务' }
     // 管理端动作（test/approve/reject/batch）需携带登录会话供服务端校验；
     // notify 由服务端免鉴权放行。未登录时无 Authorization 头，服务端返回 401 由调用方提示。
-    const { data: { session } } = await supabase.auth.getSession()
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`
+    // 后台鉴权走 Better Auth 会话 cookie。原实现读的 supabase 实例是 persistSession:false，
+    // 从来取不到 token，等于一直没带 Authorization（邮件失败不阻塞审核，所以没暴露）。
     const res = await fetch(base + path, {
       method: 'POST',
-      headers,
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })
     const data = await res.json().catch(() => ({}))
@@ -451,12 +450,10 @@ export const adminApi = {
   async purgeSsrCache(paths?: string[]): Promise<void> {
     const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-      if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`
       const res = await fetch(`${base}/api/admin/cache-purge`, {
         method: 'POST',
-        headers,
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths: paths || [] }),
       })
       if (!res.ok) {
@@ -476,11 +473,10 @@ export const adminApi = {
    */
   async submissionPublish<T = { status: 'ok' | 'stale'; refs: Record<string, any>; action?: string }>(body: Record<string, unknown>): Promise<T> {
     const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
-    const { data: { session } } = await supabase.auth.getSession()
-    if (!session?.access_token) throw new Error('管理员登录已失效')
     const res = await fetch(`${base}/api/admin/submission-publish`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access_token}` },
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     })
     const payload = await res.json().catch(() => ({}))
@@ -497,14 +493,10 @@ export const adminApi = {
     const accountIds = [...new Set(ids.filter(Boolean))]
     if (!accountIds.length) return {}
     const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
-    const { data: { session } } = await supabase.auth.getSession()
-    if (!session?.access_token) throw new Error('管理员登录已失效')
     const res = await fetch(`${base}/api/admin/auth-users`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session.access_token}`,
-      },
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids: accountIds }),
     })
     const json = await res.json().catch(() => ({}))

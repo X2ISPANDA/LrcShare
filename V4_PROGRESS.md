@@ -1443,3 +1443,45 @@ E2E 清单结果：
 - 后台登录页改用 Better Auth（`authClient`），登录后校验 `identity.auth_user.is_owner`；
 - `admin-guard.mjs` 增加一条分支：接受 Better Auth 会话（cookie）并查 `is_owner`，仍保留 Supabase JWT 作兜底；
 - 需先确认 better-auth 的 session 表结构与 cookie 名，以及 `src/router` 里后台路由守卫的现状。
+
+### 2026-12-31 · 合一登录第二步（方案已定：彻底切掉 Supabase 登录）
+
+**决定**：后台登录完全改走 Better Auth + `identity.auth_user.is_owner`，不再保留 Supabase JWT 兜底。
+
+**事实快照（生产库实测）**
+- 站长前台账号：`ct_owner` / `lrcshare@qq.com` / `is_owner=t` / `status=active` / `emailVerified=t` / `identity.auth_account.providerId='credential'`（设过口令）/ 有效会话 1 个。
+- GoTrue 唯一账号：`xmy329@gmail.com` / `app_metadata.role='admin'`，与前台站长**不同邮箱**，无法按邮箱匹配。
+- Better Auth 表（schema `identity`）：`auth_user`、`auth_account`（列 `providerId`/`userId`）、`auth_session`、`auth_verification`、`auth_two_factor`、`auth_rate_limit` 等。
+- 服务端会话读取唯一实现：`_lib/auth.mjs:209` `getAuthSession(request)`。
+- 前端后台守卫：`src/router/index.ts:113` `setupAdminGuard`，现在用 `supabaseAdmin.auth.getUser()`。
+- `GET /api/account/profile` 已返回公开字段 `is_owner`（`account-profile.mjs:33`），前端可直接用。
+- `adminApi.callMailServer` 用 `supabase.auth.getSession()` 取 token，但该实例 `persistSession:false`（`supabase.ts:85-93`）→ 实际取不到 session，Authorization 从未真正带上（历史 bug，本次一并修）。
+
+**改造清单**
+1. `_lib/admin-guard.mjs`：只认 Better Auth 会话 → 查 `auth_user.is_owner` 且 `status <> 'disabled'`；删除 Supabase `/auth/v1/user` 分支。
+2. `AdminLoginView.vue`：`authClient.signIn.email` + 校验 `is_owner`，非 owner 报错并登出。
+3. `src/router/index.ts` `setupAdminGuard`：改 Better Auth 会话 + `is_owner`。
+4. `AdminLayout.vue`：登出清 Better Auth 会话。
+5. `adminApi.ts`：`/api/admin/*` 与 `/api/mailer` 改同源 cookie，去掉 Supabase token 逻辑。
+6. 检查 `admin-accounts.mjs` 对 `adminUser` 字段的依赖（原 GoTrue user 形状会变）。
+
+**第二步实施结果（2026-12-31）**
+- `_lib/admin-guard.mjs` 重写：只认 Better Auth 会话（`_lib/auth.mjs#getAuthSession`）→ 查 `auth_user.is_owner` 且 `status <> 'disabled'`；删除 Supabase `/auth/v1/user` 分支。
+- `src/composables/useAdminAuth.ts` 重写：复用 `useUserAuth` 的会话读取（不另写 `authClient.getSession()`），登录走 `authClient.signIn.email`，登录后拉 `GET /api/account/profile` 校验 `is_owner`，非站长立刻登出并报「该账号没有管理员权限」。
+- `src/router/index.ts` 的 `setupAdminGuard`：改为 `useAdminAuth().init()` + `isOwner` 判定，SSR 直接放行（/admin 本就不参与 SSG）。
+- `src/lib/adminApi.ts`：6 处 `supabase.auth.getSession()` 取 token 全部移除，改为 `credentials: 'include'`（accounts / cache-purge / submission-publish / auth-users / mailer / image-backup）。
+- 服务端 CORS：`admin-submission-publish.mjs`、`admin-cache-purge.mjs`、`mailer.mjs` 在 Origin 通过白名单时补 `Access-Control-Allow-Credentials: true`（跨域回源要带 cookie）。
+- `AdminLoginView.vue` / `AdminLayout.vue` 未改动：两者只调 `useAdminAuth().login/logout`，签名与返回结构保持不变。
+
+**验证**
+| 项 | 结果 |
+|---|---|
+| `node --check`（4 个函数文件） | 通过 |
+| `npm run type-check` | 通过 |
+| 5 个后台端点无 cookie | 403 / 403 / 401 / 401 / 401（全部 fail-closed） |
+| OPTIONS 预检（Origin: https://lrcshare.com） | `Access-Control-Allow-Credentials: true` + 白名单 Origin |
+
+**未覆盖（重要）**
+- **正向链路（真实站长会话 → 200）未验证**：需要站长口令，且本机 `AUTH_SECRET` 与服务器不同，无法用库里的 session token 伪造 cookie。部署后必须用浏览器实际登录 `/admin/login` 验证一次。
+- 若 `VITE_MAIL_BASE` / `VITE_IMAGE_BACKUP_URL` 指向跨域地址，`image-backup.mjs` 缺 CORS 头（原本就没有），跨域携带 cookie 可能失败；`admin-*` 已补 `Access-Control-Allow-Credentials`。
+- Supabase GoTrue 容器仍在运行，只是不再用于登录；是否停掉容器需另行确认（`restart=no`，停掉不影响 postgrest）。

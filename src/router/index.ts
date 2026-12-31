@@ -113,12 +113,14 @@ export default <RouteRecordRaw[]>[
 export function setupAdminGuard(router: Router) {
   router.beforeEach(async to => {
     if (to.path.startsWith('/admin') && to.name !== 'admin-login') {
-      const { supabaseAdmin } = await import('@/lib/supabase')
-      // 用 getUser() 而不是 getSession()：getSession 只读本地会话、不校验令牌，
-      // 过期或伪造的会话会被放行，页面按管理员身份发请求，PostgREST 再以 anon 身份拒绝
-      // （表现为 song_secrets 等零授权表报 permission denied）。getUser 会向 auth 服务验一次令牌。
-      const { data, error } = await supabaseAdmin.auth.getUser()
-      if (error || !data.user) return { name: 'admin-login', query: { redirect: to.fullPath } }
+      // 2026-12-31 起后台与前台共用 Better Auth 账号：登录态由 useUserAuth 判定，
+      // 管理员资格由 identity.auth_user.is_owner 决定（服务端 _lib/admin-guard.mjs 同口径），
+      // 不再使用 Supabase GoTrue 会话。
+      if (import.meta.env.SSR) return true
+      const { useAdminAuth } = await import('@/composables/useAdminAuth')
+      const { ready, init, isOwner } = useAdminAuth()
+      if (!ready.value) await init()
+      if (!isOwner.value) return { name: 'admin-login', query: { redirect: to.fullPath } }
       return true
     }
 
