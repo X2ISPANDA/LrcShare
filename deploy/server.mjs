@@ -26,6 +26,7 @@ const EXACT_ROUTES = new Map([
   ['/api/comments', 'comments'],
   ['/api/admin/comments', 'admin-comments'],
   ['/api/admin/accounts', 'admin-accounts'],
+  ['/api/admin/data', 'admin-data'],
   ['/api/account/submissions', 'account-submissions'],
   ['/api/account/profile', 'account-profile'],
   ['/api/account/email/change', 'account-email-change'],

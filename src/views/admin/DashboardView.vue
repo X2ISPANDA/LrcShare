@@ -62,8 +62,8 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-// 后台统一使用 supabaseAdmin 原始客户端：不受前台图片源灾备切换影响，始终读写原始外链
-import { supabaseAdmin as supabase } from '@/lib/supabase'
+// 后台统一走 adminDb（服务端代理，不经前台图片源灾备切换）：始终读写原始外链
+import { adminDb as supabase } from '@/lib/adminDb'
 import AdminTable from '@/components/admin/AdminTable.vue'
 
 /** 数据概览：统计用 count 聚合（head 请求不拉数据），最近投稿仅取 5 条 */

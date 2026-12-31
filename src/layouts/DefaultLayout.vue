@@ -11,7 +11,7 @@
     <div v-if="showComments" class="max-w-6xl mx-auto w-full px-3 sm:px-6 pb-8">
       <CommentThread />
     </div>
-    <div :class="isWorkspace ? 'md:hidden' : ''">
+    <div :class="isAdminWorkspace ? 'md:hidden' : ''">
       <AppFooter />
     </div>
     <SearchOverlay />
@@ -50,11 +50,12 @@ const viewKey = computed(() => {
   return path.startsWith('/account') || path.startsWith('/admin') ? '/workspace' : path
 })
 /**
- * 账号页 / 管理页：桌面端是「双栏独立滚动」外壳（整页高度锁在视口内），
+ * 仅管理页（/admin/*）：桌面端是「双栏独立滚动」外壳（整页高度锁在视口内），
  * 页脚若留在流里会把页面重新撑出滚动条，侧栏就会跟着窗口滚——
- * 所以在工作台路径下桌面端隐藏页脚；移动端仍是普通文档流，页脚照常可滚到。
+ * 所以只在管理路径下桌面端隐藏页脚；移动端仍是普通文档流，页脚照常可滚到。
+ * 账号页（/account/*）是普通内容页：整页滚动，页脚正常显示。
  */
-const isWorkspace = computed(() => route.path.startsWith('/account') || route.path.startsWith('/admin'))
+const isAdminWorkspace = computed(() => route.path.startsWith('/admin'))
 
 /** 前台选中文本复制（Ctrl+C / 右键复制）不再追加来源署名，保持复制结果与页面文本一致；
  *  原先统一追加「本内容来自LrcShare + 链接」的监听已移除。 */

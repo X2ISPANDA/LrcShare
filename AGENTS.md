@@ -233,6 +233,7 @@ npm run build            # SSG 全量（会抓数据，慢）
 | PowerShell 下 ssh 报 `-InputFormat` | 复杂命令写成脚本再 `scp` |
 | 改了容器 env（库名 / 密钥）后不生效 | 容器 env 在创建时固化，`docker restart` 改不了，必须 `docker rm` + 按 `docker inspect` 的**实际**参数重建；`restore/phase3/compose.auth.yml` 已与在跑的 gotrue 漂移（`GOTRUE_SITE_URL` / `API_EXTERNAL_URL` 是 `https://lrcshare.com`，compose 里写的却是 `127.0.0.1`），重建一律以实际容器为准 |
 | 贡献者页头像全是默认图 | 头像推导**存在两份实现**：RPC `get_public_contributor_profiles` / `get_public_contributors`（SQL，见 `sql/56`）与 `_lib/comments-store.mjs`（JS）。改一处必须同步另一处，否则贡献者页与评论区头像不一致；账号 `image` 常见是**空字符串**而非 NULL，统计「有头像」要用 `NULLIF(image,'')` 而非 `count(image)` |
+| 后台登录了但所有列表「共 0 条」、写入像成功却没落库 | 后台数据走了 `anon key + RLS` 而不是服务端代理。现在唯一入口是 `POST /api/admin/data`（`netlify/functions/admin-data.mjs`，service_role + is_owner）与浏览器客户端 `src/lib/adminDb.ts`；`supabaseAdmin` 已删除，禁止在后台页面直连数据库。报「后台不允许访问该表」= 新表没加进 `admin-data.mjs` 的 `TABLES` 白名单 |
 | SSH 连不上服务器 / GitHub 部署报 Connection closed | 端口是 **32929**（22 已关闭），`ssh -p 32929`、`scp -P 32929`；改端口必须同时在云服务商安全组放行，ufw 放行不等于外部可达（实测：ufw 已放行 32929 但服务商未放行时外部超时） |
 
 ---
@@ -243,7 +244,9 @@ npm run build            # SSG 全量（会抓数据，慢）
 |---|---|
 | 投稿字段/校验 | `netlify/functions/_lib/submission-payload.mjs` |
 | 发布 / 修改 / 下线 / 回收 | `netlify/functions/_lib/submission-publish.mjs` |
-| 账号与登录 | `_lib/auth-db.mjs`、`_lib/user-http.mjs`、`_lib/admin-http.mjs` |
+| 账号与登录 | `_lib/auth-db.mjs`、`_lib/user-http.mjs`、`_lib/admin-guard.mjs` |
+| 后台数据读写（唯一入口） | `netlify/functions/admin-data.mjs`（服务端 service_role + 表/RPC 白名单）、`src/lib/adminDb.ts`（浏览器客户端） |
+| 开放 API 用量查询 | `netlify/functions/_lib/usage-query.mjs#queryUsage` |
 | 邮件 | `_lib/smtp-config.mjs`、`_lib/mailer.mjs` |
 | OSS / 图片灾备 | `_lib/oss.mjs` |
 | 歌词解析与合成 | `src/lib/lyricLines.ts` |

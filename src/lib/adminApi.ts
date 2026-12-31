@@ -1,5 +1,5 @@
 import { ElMessage } from 'element-plus'
-import { supabaseAdmin as supabase } from './supabase'
+import { adminDb as supabase } from './adminDb'
 import { IN_BATCH_SIZE, queryInBatches, uniqueIds } from './supabaseBatch'
 import type { ApiUsageDailyRow, ApiUsageRow } from './types'
 
@@ -28,33 +28,53 @@ export function normalizeIpForBan(ip: string): string {
 }
 
 /**
- * 调 Worker /internal/usage 并取回 rows（daily / detail 两种模式共用）。
- * 鉴权走当前管理员 session 的 access_token；失败统一抛中文错误由页面提示。
+ * 调后台数据入口的 usage 操作并取回 rows（daily / detail 两种模式共用）。
+ * 2026-12-31 起不再直连开放 API 网关的 /internal/usage：那条路只认 Supabase
+ * 管理员 JWT，而后台登录已并入 Better Auth，浏览器侧拿不到该 JWT。
+ * 现在统一走 /api/admin/data（服务端校验 is_owner 后用 service_role 查库），
+ * 参数校验与 RPC 调用在 netlify/functions/_lib/usage-query.mjs（唯一实现）。
+ * 失败统一抛中文错误由页面提示。
  */
 async function postUsage(body: Record<string, unknown>): Promise<unknown[]> {
-  const base = (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'https://api.lrcshare.com'
-  const { data: { session } } = await supabase.auth.getSession()
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`
-  const res = await fetch(`${base}/internal/usage`, {
+  const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
+  const res = await fetch(`${base}/api/admin/data`, {
     method: 'POST',
-    headers,
-    body: JSON.stringify(body),
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ op: 'usage', ...body }),
   })
   const json = await res.json().catch(() => null)
-  if (!res.ok) {
-    // 不再统一落到「用量查询失败」：接口地址配错时会打到别的站点，
-    // 返回体是 {error:...} 或 HTML，把真实原因吞掉会误诊成权限问题。
-    const msg = (json && (json.message || json.error)) || `接口返回 HTTP ${res.status}，且响应不是 JSON`
+  if (!res.ok || !json || json.success !== true) {
+    // 不统一落到「用量查询失败」：把服务端给的真实原因带出来，避免误诊成权限问题
+    const msg = (json && (json.error || json.message)) || `用量接口返回 HTTP ${res.status}，且响应不是 JSON`
     throw new Error(msg)
   }
-  if (!json) throw new Error('用量接口返回了非 JSON 内容，请检查接口地址配置')
   return (json.data && json.data.rows) || []
 }
 
 /**
- * 管理后台数据层（Supabase CRUD 封装）
- * 与前台 api.ts 的区别：面向管理端全字段读写，登录后借 auth session 通过 RLS。
+ * 让开放 API 网关丢弃鉴权快照缓存（封禁 Key / IP 后立即生效，不必等 1h TTL）。
+ * 浏览器只调本域 /api/admin/data，令牌转由服务端携带；服务端未配置
+ * INTERNAL_ADMIN_TOKEN 时返回 501，这里原样抛出由页面提示。
+ */
+async function postAdminRefresh(op: 'refresh-keys' | 'refresh-ips'): Promise<void> {
+  const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
+  const res = await fetch(`${base}/api/admin/data`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ op }),
+  })
+  const json = await res.json().catch(() => null)
+  if (!res.ok || !json || json.success !== true) {
+    throw new Error((json && (json.error || json.message)) || '刷新缓存失败')
+  }
+}
+
+/**
+ * 管理后台数据层（后台 CRUD 封装）
+ * 与前台 api.ts 的区别：面向管理端全字段读写，走服务端代理（/api/admin/data），
+ * 由服务端校验 is_owner 后用 service_role 执行，浏览器不再直连数据库。
  * 相比 v2 的改进：批量删除走 in() 单请求；不再提供全表 8 连拉，由各页面按需加载。
  *
  * 图片灾备（2026-10）：
@@ -63,8 +83,8 @@ async function postUsage(body: Record<string, unknown>): Promise<unknown[]> {
  * update 时先按主键核对旧值：图片 URL 未变且已有备份的列跳过转存（备份缺失则补转自愈）；
  * 图片被清空时备份列同步清空。转存失败不阻塞业务保存（备份置空，
  * 灾时回退原外链），界面弹出警告并提示运行 scripts/backup-images.mjs 批量回填补齐。
- * 注意：本文件使用 supabaseAdmin 原始客户端，后台永远读写原始外链，
- * 不受前台 image_source 一键切换影响。
+ * 注意：本文件走 adminDb（服务端代理，不经过前台图片源灾备切换），
+ * 后台永远读写原始外链，不受前台 image_source 一键切换影响。
  */
 
 /** 图片灾备白名单：表 → { 主列: OSS 备份列 }，与 sql/19 新增列一一对应 */
@@ -524,31 +544,20 @@ export const adminApi = {
   },
 
   /**
-   * 通知 Worker 清除 API Key KV 缓存（封禁/启用 Key 后调用，使变更即时生效）。
-   * 调 POST /internal/refresh-keys，带管理员 JWT 鉴权。
+   * 通知开放 API 网关清除 API Key 鉴权快照缓存（封禁/启用 Key 后调用，使变更即时生效）。
+   * 走 /api/admin/data 的 refresh-keys：服务端校验 is_owner 后带共享令牌转调本机
+   * 网关 /internal/refresh-keys（令牌只写在服务端环境变量，浏览器拿不到）。
    */
   async refreshApiKeyCache(): Promise<void> {
-    const base = (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'https://api.lrcshare.com'
-    const { data: { session } } = await supabase.auth.getSession()
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`
-    const res = await fetch(`${base}/internal/refresh-keys`, {
-      method: 'POST',
-      headers,
-    })
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}))
-      throw new Error(data.message || '刷新缓存失败')
-    }
+    await postAdminRefresh('refresh-keys')
   },
 
   /**
-   * 查逐日 API 用量（Cloudflare Analytics Engine，按 UTC 自然日 × KEY 分组）。
-   * 调 POST /internal/usage（mode=daily），带管理员 JWT 鉴权。
-   * 注意：AE 写入有约 1 分钟延迟，免费版数据只保留 30 天。
+   * 查逐日 API 用量（按 UTC 自然日 × KEY 分组）。
+   * 走 /api/admin/data 的 usage（服务端鉴权后查 api_usage_daily）。
    * @param start 起始 UTC 日 YYYY-MM-DD（含）
    * @param end 结束 UTC 日 YYYY-MM-DD（含，与 start 跨度上限 30 天）
-   * @param keyHash 可选，只查某个 KEY（64 位 hex，走 AE index 最快）
+   * @param keyHash 可选，只查某个 KEY（64 位 hex）
    */
   async queryApiUsageDaily(start: string, end: string, keyHash?: string): Promise<ApiUsageDailyRow[]> {
     const rows = await postUsage({ mode: 'daily', start, end, keyHash: keyHash || undefined })
@@ -557,9 +566,9 @@ export const adminApi = {
 
   /**
    * 查单个 UTC 自然日的 API 用量明细（按 KEY + IP 分组）。
-   * 调 POST /internal/usage（mode=detail），带管理员 JWT 鉴权。
+   * 走 /api/admin/data 的 usage（服务端鉴权后查 api_usage_detail）。
    * @param date UTC 日 YYYY-MM-DD，统计范围为该日 00:00:00–24:00:00
-   * @param keyHash 可选，只查某个 KEY（64 位 hex，走 AE index 最快）
+   * @param keyHash 可选，只查某个 KEY（64 位 hex）
    */
   async queryApiUsageDetail(date: string, keyHash?: string): Promise<ApiUsageRow[]> {
     const rows = await postUsage({ mode: 'detail', date, keyHash: keyHash || undefined })
@@ -567,21 +576,10 @@ export const adminApi = {
   },
 
   /**
-   * 通知 Worker 清除封禁 IP 的 KV 缓存（封禁/解封后调用，使变更即时生效）。
-   * 调 POST /internal/refresh-ips，带管理员 JWT 鉴权。
+   * 通知开放 API 网关清除封禁 IP 的鉴权快照缓存（封禁/解封后调用，使变更即时生效）。
+   * 走 /api/admin/data 的 refresh-ips（原因同 refreshApiKeyCache）。
    */
   async refreshIpCache(): Promise<void> {
-    const base = (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'https://api.lrcshare.com'
-    const { data: { session } } = await supabase.auth.getSession()
-    const headers: Record<string, string> = {}
-    if (session?.access_token) headers['Authorization'] = `Bearer ${session.access_token}`
-    const res = await fetch(`${base}/internal/refresh-ips`, {
-      method: 'POST',
-      headers,
-    })
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}))
-      throw new Error(data.message || '刷新缓存失败')
-    }
+    await postAdminRefresh('refresh-ips')
   },
 }

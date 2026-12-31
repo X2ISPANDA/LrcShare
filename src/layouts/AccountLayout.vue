@@ -1,8 +1,13 @@
 <template>
-  <!-- 账号页与管理页统一使用同一宽度：切换菜单时容器不横跳（站长与管理页同为宽版）。
-       桌面端采用「双栏独立滚动」外壳：整页高度锁在视口内，左栏与右栏各自滚动，
-       侧栏因此永远不动（管理台常见形态，参照 Cloudflare 控制台）。 -->
-  <div class="mx-auto w-full max-w-[1600px] px-4 py-6 md:flex md:h-[calc(100vh-56px)] md:flex-col md:py-6">
+  <!-- 外壳分两种形态（同一个组件，避免切菜单时重建）：
+       1) 管理页（/admin/*）：锁视口「双栏独立滚动」，侧栏常驻不动，表格需要满宽；
+       2) 账号页（我的投稿 / 公开资料 / 账号安全）：普通长页面——整页滚动、页脚正常，
+          外壳收窄到 1200px（内容自适应剩余宽度，不再写死 880px 导致右侧大片空白），
+          侧栏用 sticky 跟随，滚长表单时菜单不跑掉。 -->
+  <div
+    class="mx-auto w-full px-4 py-6"
+    :class="isAdminPage ? 'max-w-[1600px] md:flex md:h-[calc(100vh-56px)] md:flex-col' : 'max-w-[1200px]'"
+  >
     <div class="mb-6 shrink-0 md:mb-5">
       <h1 class="text-2xl font-bold text-gray-800">{{ pageTitle }}</h1>
     </div>
@@ -23,8 +28,16 @@
       <el-icon class="h-4 w-4 shrink-0 text-gray-400"><ArrowDown /></el-icon>
     </button>
 
-    <div class="md:grid md:min-h-0 md:flex-1 md:grid-cols-[224px_minmax(0,1fr)] md:gap-6">
-      <aside class="md:min-h-0 md:overflow-y-auto">
+    <div
+      class="md:grid md:grid-cols-[224px_minmax(0,1fr)] md:gap-6"
+      :class="isAdminPage ? 'md:min-h-0 md:flex-1' : ''"
+    >
+      <!-- 管理页：侧栏独立滚动；账号页：sticky 跟随整页滚动（导航比视口高时侧栏内部可滚） -->
+      <aside
+        :class="isAdminPage
+          ? 'md:min-h-0 md:overflow-y-auto'
+          : 'md:sticky md:top-[64px] md:max-h-[calc(100vh-80px)] md:self-start md:overflow-y-auto'"
+      >
         <!-- 桌面：常驻侧栏（独立滚动；管理 17 项按分组折叠，侧栏不再又长又难扫） -->
         <div class="workspace-nav hidden rounded-2xl border border-gray-100 bg-white p-3 shadow-sm md:block">
           <div class="mb-2 border-b border-gray-100 px-3 pb-3 pt-1">
@@ -92,11 +105,12 @@
         </div>
       </aside>
 
-      <!-- 账号页内容列限宽（设置项不随容器拉长）；管理页全宽（表格需要）。
-           桌面端为独立滚动容器：页面本身不滚，左右两栏各滚各的。 -->
+      <!-- 内容列吃满栅格剩余宽度（外壳已按页面类型收窄，不再写死 880px）。
+           管理页额外成为独立滚动容器：页面本身不滚，左右两栏各滚各的；
+           账号页跟随整页滚动，不产生列内滚动条。 -->
       <section
-        class="min-w-0 md:min-h-0 md:overflow-y-auto md:pr-1"
-        :class="isAdminPage ? '' : 'max-w-[880px]'"
+        class="min-w-0"
+        :class="isAdminPage ? 'md:min-h-0 md:overflow-y-auto md:pr-1' : ''"
       >
         <el-alert
           v-if="user && !user.emailVerified"

@@ -99,8 +99,9 @@
 
 - **邮件通知**：新投稿即时通知站长；审核结果（通过 / 拒绝及原因）邮件通知投稿人；发信状态全程可感知，9 类常见 SMTP 错误翻译为中文结论并保留原始错误；管理端发信接口校验管理员会话、锁死单收件人（无开放中继）、CORS 收紧为 `*.lrcshare.com`；审核邮件在整条发布链成功后才发送，杜绝中途失败重试导致的重发；后台邮件日志页可查每封邮件的发送结果
 - **账号 / 投稿 / 评论函数**：Better Auth 主入口（`/api/auth/*`）、本人资料 / 我的投稿 / 换绑邮箱（`/api/account/*`）、登录投稿写入（`/api/submissions/create`）、账号评论（`/api/comments`）、邀请激活 / 邮箱短链验证 / 密码重置短链，以及后台账号 / 认证用户 / 评论管理（`/api/admin/*`）
+- **后台数据读写**：`POST /api/admin/data`（[admin-data.mjs](netlify/functions/admin-data.mjs)）是管理后台唯一的数据库出入口——服务端确认会话属于站长（`is_owner`）后，用只存在于服务器的服务角色凭据执行查询与写入，表名与库端函数都有白名单；浏览器侧只有 `src/lib/adminDb.ts` 一个客户端，不再持有任何后台数据凭据
 - **音乐链路**：三平台链接识别（`/api/resolve-music`）、实时播放换链（`/api/music-stream`）、网易云逐句歌词（`/api/music-lyric`）
-- 账号函数连生产 Supabase 的 identity 账号库（`AUTH_DATABASE_URL` PG Pooler + `AUTH_DB_SCHEMA=identity`），与业务库隔离；普通用户会话与管理员 Supabase Auth 物理隔离
+- 账号函数连生产 Supabase 的 identity 账号库（`AUTH_DATABASE_URL` PG Pooler + `AUTH_DB_SCHEMA=identity`），与业务库隔离；站长与普通用户共用同一套账号体系，管理资格由 `identity.auth_user.is_owner` 判定
 
 ## 技术栈
 

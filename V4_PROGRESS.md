@@ -1700,3 +1700,38 @@ E2E 清单结果：
 **文档**：`运维手册.md` 4.2（构建写入键 + 缺键症状）、6.1（`TURNSTILE_SECRET_KEY`）、6.2（`app-preview.env` 增 `TURNSTILE_SITE_KEY`）、6.3（`VITE_TURNSTILE_SITE_KEY`）；`src/data/changelog.ts` + `CHANGELOG.md`（changelog:sync）。
 
 **未部署、未提交。**
+
+---
+
+### 2026-12-31 · 后台数据改走服务端代理（修「所有列表共 0 条」）+ 账号页恢复整页滚动
+
+**目标（站长口径）**：上一版发版后，站长登录后台「啥都看不到」（投稿审核共 0 条、各列表全空），账号页（我的投稿/公开资料/账号安全）右侧空一大块且有列内滚动条。要求「彻底」修：后台读写全部改走服务端函数，浏览器不再持有后台数据凭据；账号页恢复普通长页面。
+
+**根因（已用证据确认）**
+1. 登录并入 Better Auth 后，后台仍用 `anon key + 浏览器内 Supabase 会话` 直连 PostgREST，靠 RLS 的 `is_admin()`（读 `auth.jwt()` 里的 Supabase 会话）放行。浏览器已无 Supabase JWT → 所有请求退化成 anon，读回空数组、写被静默拒绝，HTTP 仍 200，页面无任何报错。
+2. 证据：生产 `submissions` 实测 `approved 123 / pending 17 / rejected 19`（本机用 anon key 请求只得到 `[]`）；用 service_role 按同一查询拼装读到 159 行、状态分布完全吻合。
+3. 布局：`AccountLayout.vue` 内容列 `max-w-[880px]` 写死，而所在栅格列约 1352px → 右留 472px 空白；外层 `md:h-[calc(100vh-56px)]` + 列内 `overflow-y-auto` 导致整页不滚、页脚被隐藏。
+
+**改动**
+- 新增 `netlify/functions/admin-data.mjs`：`POST /api/admin/data`，`assertSameOrigin` + `getAdminUser`（is_owner）后以 `SUPABASE_SERVICE_ROLE_KEY` 执行 `select / insert / update / delete / upsert / rpc / usage / refresh-keys / refresh-ips`。表名 19 个、RPC 4 个白名单；过滤算子白名单；update/delete 无过滤条件直接拒绝（防全表改删）；`in(...)` 含逗号/引号的值走双引号转义。
+- 新增 `src/lib/adminDb.ts`：把 supabase-js 链式调用（`from/select/eq/in/order/range/limit/single/maybeSingle/insert/update/delete/upsert/rpc`）翻译成一条 `POST /api/admin/data`，结果形态仍为 `{ data, error, count }`，后台 100+ 处调用写法不变。
+- `src/lib/adminApi.ts`：数据层改 `adminDb`；`postUsage` → `op:'usage'`；`refreshApiKeyCache/refreshIpCache` → `op:'refresh-keys'/'refresh-ips'`（不再取 Supabase session）。
+- 同源失效点一并收敛：`src/lib/artistTypes.ts`、`src/components/admin/SongFormDialog.vue`、`src/views/admin/DoubtsView.vue`、`src/views/admin/DashboardView.vue` 改 `adminDb`；`src/views/admin/CommentsView.vue` 去掉 Supabase JWT 依赖改 Cookie（服务端本来就是 `admin-guard` 判定）。
+- `src/lib/supabase.ts`：删除 `supabaseAdmin`（浏览器侧不再有第二份数据库身份）；`src/lib/lyricLines.ts` 的两个写库函数参数从 `SupabaseClient` 收窄为最小结构类型 `LyricsDbClient`（前台传 `supabase`、后台传 `adminDb`）。
+- 新增 `netlify/functions/_lib/usage-query.mjs`：用量查询唯一实现；`deploy/open-api.mjs` 的 `handleUsage` 改为调用它（删除重复的日期校验/RPC 调用），并新增 `INTERNAL_ADMIN_TOKEN` 服务端令牌通道，供后台函数转调 `/internal/refresh-*`（与核心 `handleRefreshKeys/Ips` 同效果：删 `auth_snapshot`）；`cloudflare/open-api.js` 导出 `AUTH_SNAPSHOT_KV_KEY`。
+- 路由：`deploy/server.mjs` `EXACT_ROUTES` + `netlify.toml` redirects 增加 `/api/admin/data`。
+- 布局：`src/layouts/AccountLayout.vue` 按 `isAdminPage` 分形态——管理页保留锁屏双栏；账号页外壳 `max-w-[1200px]`、整页滚动、侧栏 `sticky top-[64px]`、内容列去掉 880px 定宽与列内滚动。`src/layouts/DefaultLayout.vue` 页脚隐藏条件收窄为仅 `/admin/*`。
+
+**验证**
+- `node --check`：`admin-data.mjs`、`_lib/usage-query.mjs`、`deploy/open-api.mjs`、`deploy/server.mjs` 全部通过。
+- `npm run type-check`、`npm run build:client` 通过。
+- 生产库只读校验（service_role，脚本与 `admin-data.mjs` 同一拼装方式）：`submissions` 159 行、状态 17/123/19；`songs` 分页 `Content-Range: 0-49/779`；HEAD+`count=exact` 返回 `0-16/17`；`in.("id","id")` 命中 3/3；`lyric_versions`、`song_lyric_doubts` 可读。
+- 路由与鉴权：本地 3103 起 `deploy/server.mjs`，`POST /api/admin/data` 无会话 → 403 `需要管理员权限`（非 404），`GET` → 405。
+
+**未覆盖（原因 + 风险）**
+- **站长登录后的真实读写未跑通**：本机无站长口令，且 `15432/8001/9998/9101` 隧道未起，无法构造会话；`adminDb` 的前端链路（浏览器 → 代理 → service_role）只验证了「无会话被拒」，未验证「有会话成功」。风险：白名单漏表时对应页面会报「后台不允许访问该表」，需按页面报错逐个补白名单。
+- **账号页布局未做登录态视觉走查**：`/account/*` 需登录，本地无法进入。风险：sticky 侧栏与 1200px 外壳的实际观感需站长发版后目测。
+- **`INTERNAL_ADMIN_TOKEN` 尚未写入生产 `/etc/lrcshare/api.env`**：未配置时封禁 Key/IP 的「立即生效」返回 501 并提示，实际要等 1h TTL。需补键并重启 `lrcshare-api` 才生效（本文件不记录值）。
+- 生产 anon key 仍在浏览器里（前台公开只读，RLS 保护），本次未动；若要求「浏览器完全不出现数据库密钥」，需把所有公开读也搬到服务端/SSR，属另一独立工程。
+
+**文档**：`运维手册.md` 6.1（`INTERNAL_ADMIN_TOKEN`）、10.2（后台数据读写 + 用量查询两行唯一实现）；`src/data/changelog.ts` + `CHANGELOG.md`（changelog:sync）。

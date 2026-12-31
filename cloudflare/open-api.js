@@ -449,7 +449,7 @@ const TTL_LIST = 600 // 列表/搜索缓存 10min
 // KV 绑定（wrangler.toml 的 kv_namespaces）：
 //   API_KV           存鉴权快照（active key hash 列表 + 封禁 IP 列表）+ catalog 数据本体
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000 // session_token 有效期 24h
-const AUTH_SNAPSHOT_KV_KEY = 'auth_snapshot' // KV 中鉴权快照（active key hash 列表 + 封禁 IP 列表）
+export const AUTH_SNAPSHOT_KV_KEY = 'auth_snapshot' // KV 中鉴权快照（active key hash 列表 + 封禁 IP 列表）
 const AUTH_SNAPSHOT_TTL = 3600 // 鉴权快照 KV 缓存 TTL（1h，兜底用，正常靠主动删即时生效）
 const CATALOG_KV_KEY = 'catalog_snapshot' // KV 中 catalog 数据本体的 key
 const CATALOG_KV_TTL = 3600 // catalog 数据本体 KV 缓存 TTL（1h）

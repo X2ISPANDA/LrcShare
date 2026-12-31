@@ -67,6 +67,13 @@
   status = 200
   force = true
 
+# /api/admin/data → function（后台全站数据读写：服务端校验 is_owner 后走 service_role）
+[[redirects]]
+  from = "/api/admin/data"
+  to = "/.netlify/functions/admin-data"
+  status = 200
+  force = true
+
 [[redirects]]
   from = "/api/account/submissions"
   to = "/.netlify/functions/account-submissions"

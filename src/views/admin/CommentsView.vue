@@ -117,7 +117,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { supabaseAdmin } from '@/lib/supabase'
 import type { CommentItem } from '@/lib/comments'
 import AdminTable from '@/components/admin/AdminTable.vue'
 
@@ -135,15 +134,13 @@ const tableRef = ref()
 const pagedList = computed(() => items.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 
 async function adminRequest(body: Record<string, unknown>) {
-  const { data: { session } } = await supabaseAdmin.auth.getSession()
-  if (!session?.access_token) throw new Error('管理员登录已失效')
+  // 管理员资格由服务端 _lib/admin-guard.mjs 从会话 Cookie 判定（is_owner），
+  // 前端不再取 Supabase JWT：后台登录已并入 Better Auth，浏览器侧没有那个令牌。
   const base = (import.meta.env.VITE_AUTH_BASE as string | undefined) || ''
   const response = await fetch(`${base}/api/admin/comments`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.access_token}`,
-    },
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
   const result = await response.json().catch(() => ({}))

@@ -12,7 +12,7 @@
  *   - 运行期：supabase 客户端的自定义 fetch 在 aliyun 模式下递归把
  *     响应里的图片主列替换为对应 *_backup 值（备份为空保留原值）。
  *
- * 后台（adminApi/supabaseAdmin）不经过此开关，管理员始终看到、编辑原始外链。
+ * 后台（adminApi/adminDb）不经过此开关，管理员始终看到、编辑原始外链。
  */
 
 import {

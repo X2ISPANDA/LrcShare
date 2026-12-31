@@ -76,11 +76,11 @@ async function imageAwareFetch(input: RequestInfo | URL, init?: RequestInit): Pr
  * 前台共享 Supabase 客户端（anon key，公开只读+投稿权限，RLS 保护）。
  * 挂在响应链路上的 imageAwareFetch 负责灾备开关的图片地址切换，业务层无感知。
  *
- * 该客户端只做匿名数据查询，不承担任何登录态：登录/会话全部由 supabaseAdmin 负责。
+ * 该客户端只做匿名数据查询，不承担任何登录态：登录/会话由 Better Auth 负责
+ * （见 src/lib/userApi.ts），后台数据读写走 src/lib/adminDb.ts 的服务端代理。
  * 因此显式关闭会话持久化、自动刷新与 URL 会话探测，并使用独立 storageKey——
- * 否则两个 GoTrueClient 会共用同一 localStorage 存储键（sb-<ref>-auth-token），
- * 既触发 "Multiple GoTrueClient instances" 告警，又会让两个实例同时刷新同一 session，
- * 存在刷新令牌轮换竞争导致后台随机掉登录态的风险。
+ * 避免与任何 GoTrueClient 共用同一 localStorage 存储键（sb-<ref>-auth-token），
+ * 既触发 "Multiple GoTrueClient instances" 告警，又存在刷新令牌轮换竞争。
  */
 export const supabase = createClient(clientUrl, supabaseAnonKey, {
   global: { fetch: imageAwareFetch },
@@ -90,12 +90,4 @@ export const supabase = createClient(clientUrl, supabaseAnonKey, {
     detectSessionInUrl: false,
     storageKey: 'lrcshare-public-readonly',
   },
-})
-
-/**
- * 管理后台专用客户端：不经过图片源灾备切换的响应转换，后台始终看到/编辑原始外链地址。
- * 与 supabase 共享同一项目凭据与浏览器本地会话存储（supabase-js 按项目 ref 存 session）。
- */
-export const supabaseAdmin = createClient(clientUrl, supabaseAnonKey, {
-  auth: { persistSession: true },
 })

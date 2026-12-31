@@ -20,6 +20,9 @@
  *   SUPABASE_SERVICE_ROLE_KEY             只用于 rpc/consume_api_quota 等只授给 service_role 的函数
  *   OPEN_API_SESSION_SECRET               session_token 的 HMAC 密钥（等于 Worker 的 SESSION_SECRET）
  *   OPEN_API_DOCS_ROOT                    文档站静态根，默认 /srv/lrcshare/docs
+ *   INTERNAL_ADMIN_TOKEN                  可选。后台函数 /api/admin/data 刷新鉴权快照缓存用的
+ *                                         服务端共享令牌（只在本机回环调用时携带，浏览器拿不到）。
+ *                                         未配置时 /internal/* 仍只认 Supabase 管理员 JWT，行为不变。
  *
  * 不由本文件负责：TLS / mTLS / 限流 / Host 路由，全部在 Nginx（api.lrcshare.com vhost）。
  */
@@ -30,7 +33,9 @@ import worker, {
   sha256Hex,
   normalizeIpForBan,
   corsHeaders,
+  AUTH_SNAPSHOT_KV_KEY,
 } from '../cloudflare/open-api.js'
+import { queryUsage } from '../netlify/functions/_lib/usage-query.mjs'
 
 const POSTGREST_BASE = process.env.SUPABASE_URL || 'http://127.0.0.1'
 const ANON_KEY = process.env.SUPABASE_ANON_KEY || ''
@@ -38,7 +43,6 @@ const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || ''
 const SESSION_SECRET = process.env.OPEN_API_SESSION_SECRET || ''
 const DOCS_ROOT = path.resolve(process.env.OPEN_API_DOCS_ROOT || '/srv/lrcshare/docs')
 const UPSTREAM_TIMEOUT_MS = 8000
-const USAGE_MAX_DAYS = 30
 const CACHE_MAX_ENTRIES = 1000
 
 if (!SESSION_SECRET) {
@@ -251,26 +255,12 @@ async function handleV1(request) {
 
 // ============ /internal/*：refresh-* 原样交给核心，usage 改查本机 PG ============
 
-/** 与核心 handleUsage 一致的日期校验（非法返回 ''，避免脏参数进 SQL） */
-function normalizeUsageDate(value) {
-  const text = typeof value === 'string' ? value.trim() : ''
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return ''
-  const time = Date.parse(`${text}T00:00:00Z`)
-  if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== text) return ''
-  return text
-}
-
-function usageDaySpan(start, end) {
-  const from = Date.parse(`${start}T00:00:00Z`)
-  const to = Date.parse(`${end}T00:00:00Z`)
-  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return 0
-  return Math.round((to - from) / 86400000) + 1
-}
-
 /**
- * POST /internal/usage：返回契约与 Worker 版逐字段一致（后台 adminApi.postUsage 直接消费 rows）。
+ * POST /internal/usage：返回契约与 Worker 版逐字段一致（后台直接消费 rows）。
  *   mode='daily'  body { start, end, keyHash? } → rows [{ date, key_hash, calls }]
  *   mode='detail' body { date, keyHash? }       → rows [{ key_hash, ip, calls, last_seen }]
+ * 参数校验与 RPC 调用统一在 _lib/usage-query.mjs（后台 /api/admin/data 的 usage
+ * 操作共用同一份实现，避免日期口径/跨度上限各写一遍）。
  */
 async function handleUsage(request) {
   if (!SERVICE_KEY) return jsonResponse(500, { code: 500, message: 'usage not configured: missing SUPABASE_SERVICE_ROLE_KEY' })
@@ -282,30 +272,14 @@ async function handleUsage(request) {
     body = {}
   }
 
-  const keyHash = typeof body.keyHash === 'string' ? body.keyHash.trim() : ''
-  if (keyHash && !/^[a-f0-9]{64}$/i.test(keyHash)) {
-    return jsonResponse(400, { code: 400, message: 'invalid keyHash format' })
-  }
-  const keyFilter = keyHash || null
-
   try {
+    const rows = await queryUsage(body)
     if (body.mode === 'detail') {
-      const date = normalizeUsageDate(body.date)
-      if (!date) return jsonResponse(400, { code: 400, message: 'invalid date format' })
-      const rows = await rpcService('api_usage_detail', { p_day: date, p_key_hash: keyFilter })
-      return jsonResponse(200, { code: 200, data: { rows, mode: 'detail', date, key_hash: keyHash } })
+      return jsonResponse(200, { code: 200, data: { rows, mode: 'detail', date: body.date, key_hash: body.keyHash || '' } })
     }
-
-    const start = normalizeUsageDate(body.start)
-    const end = normalizeUsageDate(body.end)
-    if (!start || !end) return jsonResponse(400, { code: 400, message: 'invalid date format' })
-    const span = usageDaySpan(start, end)
-    if (span < 1 || span > USAGE_MAX_DAYS) {
-      return jsonResponse(400, { code: 400, message: `date range must be 1-${USAGE_MAX_DAYS} days` })
-    }
-    const rows = await rpcService('api_usage_daily', { p_start: start, p_end: end, p_key_hash: keyFilter })
-    return jsonResponse(200, { code: 200, data: { rows, mode: 'daily', start, end, key_hash: keyHash } })
+    return jsonResponse(200, { code: 200, data: { rows, mode: 'daily', start: body.start, end: body.end, key_hash: body.keyHash || '' } })
   } catch (error) {
+    if (error?.status === 400) return jsonResponse(400, { code: 400, message: error.message })
     console.error('[open-api] usage query failed:', error.message)
     return jsonResponse(502, { code: 502, message: `usage query failed: ${error.message}` })
   }
@@ -335,6 +309,22 @@ async function handleInternal(request, url) {
   // CORS 预检必须最先放行：预检请求按规范不带 Authorization，若先鉴权会回 401，
   // 浏览器判定预检失败，前端只看到 "Failed to fetch"。交回核心统一回 204 + corsHeaders()。
   if (request.method === 'OPTIONS') return worker.fetch(request, env, ctx)
+
+  // 服务端到服务端：后台函数 /api/admin/data 已在网关之外校验过 Better Auth 管理员会话，
+  // 由它携共享令牌转调本机这一层。安全性由令牌强度保证（只写在 /etc/lrcshare/api.env，
+  // 不进浏览器、不进前端包）；令牌未配置时本分支完全不生效，行为与改动前一致。
+  const internalToken = String(process.env.INTERNAL_ADMIN_TOKEN || '').trim()
+  const presentedToken = request.headers.get('x-internal-admin-token') || ''
+  if (internalToken && presentedToken === internalToken) {
+    if (url.pathname === '/internal/usage' && request.method === 'POST') return handleUsage(request)
+    if (url.pathname === '/internal/refresh-keys' || url.pathname === '/internal/refresh-ips') {
+      // 与核心 handleRefreshKeys / handleRefreshIps 同一效果：删掉鉴权快照，
+      // 下一次 /v1 请求回源重建（封禁/启用立即生效，不必等 1h TTL）。
+      if (env.API_KV) await env.API_KV.delete(AUTH_SNAPSHOT_KV_KEY)
+      return jsonResponse(200, { code: 200, data: { refreshed: true } })
+    }
+    return jsonResponse(404, { code: 404, message: 'not found' })
+  }
 
   const authorization = request.headers.get('Authorization') || ''
   const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : ''

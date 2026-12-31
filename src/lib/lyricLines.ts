@@ -1,5 +1,4 @@
 import { supabase } from './supabase'
-import type { SupabaseClient } from '@supabase/supabase-js'
 import { TTMLParser, type TTMLResult, type Syllable } from '@applemusic-like-lyrics/ttml'
 // 语言码规则与两个 Worker 共用单一来源（规则变更只改 shared/lang.mjs）
 import { normalizeTtmlLang, detectLang as detectLangCore, lrcLangToTtml as lrcLangToTtmlCore } from '../../cloudflare/shared/lang.mjs'
@@ -2059,9 +2058,20 @@ export async function resolveDefaultLinesVersionId(songId: string): Promise<stri
   return data[0].id
 }
 
+/**
+ * 这两个写库函数只需要 `from` / `rpc` 两个能力：
+ * 前台/投稿链传 supabase（anon + RLS），后台管理页传 adminDb（服务端代理 + service_role）。
+ * 用最小结构类型而不是 SupabaseClient，避免后台客户端为实现细节类型不匹配而被迫保留
+ * 浏览器里的第二份数据库凭据。
+ */
+export interface LyricsDbClient {
+  from(table: string): any
+  rpc(fn: string, params?: Record<string, unknown>): any
+}
+
 /** 全量替换一个歌词版本的行表（默认 = 该歌 lrc/enhanced 用户版本）。
  *  写库走 save_lyric_lines RPC：删旧→插新→刷 langs 单事务，中途失败整体回滚（B1 修复） */
-export async function saveLyricLines(songId: string, versions: LyricVersion[], versionId?: string, client: SupabaseClient = supabase): Promise<void> {
+export async function saveLyricLines(songId: string, versions: LyricVersion[], versionId?: string, client: LyricsDbClient = supabase): Promise<void> {
   const vid = versionId || await resolveDefaultLinesVersionId(songId)
   const rows: any[] = []
   for (const v of versions) {
@@ -2084,7 +2094,7 @@ export async function saveLyricLines(songId: string, versions: LyricVersion[], v
 }
 
 /** 调用 SQL 拆行函数重拆一首歌（编辑 lrc_text 整体改动后用，SECURITY DEFINER 仅 authenticated） */
-export async function rebuildLyricLines(songId: string, client: SupabaseClient = supabase): Promise<void> {
+export async function rebuildLyricLines(songId: string, client: LyricsDbClient = supabase): Promise<void> {
   const { error } = await client.rpc('rebuild_song_lyric_lines', { p_song_id: songId })
   if (error) throw error
 }
