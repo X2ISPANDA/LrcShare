@@ -7,7 +7,7 @@
         左侧是生产库的<b>当前结构</b>——表、字段、外键、函数，每次部署前从库里直读导出，不会与库漂移；
         右侧是<b>变更历史</b>——每份 <code class="bg-gray-100 rounded px-1.5 py-0.5 text-gray-600">sql/*.sql</code>
         脚本头部的「背景 / 为什么改 / 改了什么」由脚本注释与 git 历史自动提取。
-        拓扑只回答「现在长什么样」，时间线只回答「怎么变成这样的」，两边互相联动。
+        点任一节点看它的外键邻居、相关函数与列清单；点时间线条目在图上点亮那次改动碰过的表与函数。
       </p>
 
       <div class="flex flex-wrap items-center gap-2 mt-4 text-xs">
@@ -15,7 +15,6 @@
         <span class="schema-stat">{{ schemaStats.functionCount }} 个函数</span>
         <span class="schema-stat">{{ schemaStats.historyCount }} 条变更</span>
         <span class="text-gray-400">快照 {{ generatedAtText }}</span>
-        <span v-if="schemaStats.database" class="text-gray-400">· {{ schemaStats.database }}</span>
         <button
           type="button"
           class="schema-toggle"
@@ -24,23 +23,21 @@
         >
           {{ showFunctions ? '隐藏函数节点' : '显示函数节点' }}
         </button>
-        <button v-if="hasSelection" type="button" class="schema-toggle" @click="clearAll">
-          清除选中
-        </button>
+        <button v-if="hasSelection" type="button" class="schema-toggle" @click="clearAll">清除选中</button>
       </div>
 
-      <div class="flex flex-wrap items-center gap-4 mt-3 text-[11px] text-gray-400">
-        <span class="inline-flex items-center gap-1">
-          <i class="legend-dot legend-dot--table" />表
+      <div class="flex flex-wrap items-center gap-3 mt-3 text-[11px] text-gray-400">
+        <span v-for="domain in SCHEMA_DOMAINS" :key="domain.id" class="inline-flex items-center gap-1">
+          <i class="legend-dot" :style="{ background: domain.color }" />{{ domain.label }}
         </span>
         <span class="inline-flex items-center gap-1">
-          <i class="legend-dot legend-dot--fn" />函数 / 触发器
+          <i class="legend-dot" :style="{ background: FUNCTION_COLOR }" />函数
         </span>
         <span class="inline-flex items-center gap-1">
-          <i class="legend-line" />外键（引用方 → 被引用方）
+          <i class="legend-line" />外键
         </span>
         <span class="inline-flex items-center gap-1">
-          <i class="legend-line legend-line--dashed" />函数引用表（近似）
+          <i class="legend-line legend-line--dashed" />函数引用表
         </span>
       </div>
     </div>
@@ -50,7 +47,7 @@
       重新导出后再构建。
     </div>
 
-    <div v-else class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_336px] gap-4 items-start">
+    <div v-else class="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_352px] gap-4 items-start">
       <section class="bg-white rounded-2xl shadow-sm p-3">
         <SchemaCanvas
           :nodes="topology.nodes"
@@ -64,6 +61,7 @@
       </section>
 
       <aside class="bg-white rounded-2xl shadow-sm p-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto">
+        <SchemaDetail :selected-id="selectedNodeId" @select="onSelectNode" @clear="clearAll" />
         <SchemaTimeline
           :entries="visibleEntries"
           :selected-id="selectedEntryId"
@@ -82,21 +80,26 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useHead } from '@unhead/vue'
 import SchemaCanvas from '@/components/schema/SchemaCanvas.vue'
+import SchemaDetail from '@/components/schema/SchemaDetail.vue'
 import SchemaTimeline from '@/components/schema/SchemaTimeline.vue'
 import {
   buildSchemaTopology,
   collectRelatedNodeIds,
-  entryTableNodeIds,
+  entryFocusNodeIds,
   findTable,
+  FUNCTION_COLOR,
   historyEntries,
+  SCHEMA_DOMAINS,
   schemaStats,
+  tableNameFromNodeId,
   tableNodeId,
   type HistoryEntry,
 } from '@/lib/schemaGraph'
 
 useHead({ title: '数据结构 - LrcShare' })
 
-const showFunctions = ref(false)
+// 函数默认展示：用户要先看到「有哪些函数、它们连到哪张表」，再看细节
+const showFunctions = ref(true)
 const selectedNodeId = ref<string | null>(null)
 const selectedEntryId = ref<string | null>(null)
 /** 时间线筛选：点左侧某张表只保留改过它的变更记录 */
@@ -105,13 +108,13 @@ const tableFilter = ref<string | null>(null)
 const topology = computed(() => buildSchemaTopology({ includeFunctions: showFunctions.value }))
 
 /**
- * 高亮集合：时间线条目优先（一次高亮该次改动的全部表），
+ * 高亮集合：时间线条目优先（一次高亮该次改动碰过的表 + 函数），
  * 否则按选中的节点取一圈直接邻居（外键 + 函数引用）。
  */
 const focusIds = computed<Set<string>>(() => {
   if (selectedEntryId.value) {
     const entry = historyEntries.find(item => item.id === selectedEntryId.value)
-    return new Set(entry ? entryTableNodeIds(entry) : [])
+    return new Set(entry ? entryFocusNodeIds(entry) : [])
   }
   if (selectedNodeId.value) {
     return collectRelatedNodeIds(selectedNodeId.value, topology.value.edges)
@@ -154,12 +157,13 @@ onUnmounted(() => {
 })
 
 function onSelectNode(id: string) {
-  const node = topology.value.nodes.find(item => item.id === id)
-  const label = typeof node?.data.label === 'string' ? node.data.label : ''
+  const isTable = id.startsWith('table:')
+  const isFunction = id.startsWith('fn:')
+  if (!isTable && !isFunction) return
   selectedEntryId.value = null
   selectedNodeId.value = id
-  // 表节点同时当时间线筛选条件；函数节点不筛（一张表可能被多个函数用到，筛了反而误导）
-  tableFilter.value = node?.type === 'table' && label ? label : null
+  // 表节点同时当时间线筛选条件；函数节点不筛（同一张表会被多个函数用到，筛了反而误导）
+  tableFilter.value = isTable ? tableNameFromNodeId(id) : null
 }
 
 function onSelectEntry(entry: HistoryEntry) {
@@ -225,20 +229,10 @@ function clearAll() {
   display: inline-block;
 }
 
-.legend-dot--table {
-  background: #dbeafe;
-  border: 1px solid #93c5fd;
-}
-
-.legend-dot--fn {
-  background: #f3e8ff;
-  border: 1px solid #d8b4fe;
-}
-
 .legend-line {
   width: 14px;
   height: 0;
-  border-top: 2px solid #f472b6;
+  border-top: 2px solid #f9a8d4;
   display: inline-block;
 }
 

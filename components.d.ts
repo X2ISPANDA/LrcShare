@@ -87,6 +87,7 @@ declare module 'vue' {
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     SchemaCanvas: typeof import('./src/components/schema/SchemaCanvas.vue')['default']
+    SchemaDetail: typeof import('./src/components/schema/SchemaDetail.vue')['default']
     SchemaTimeline: typeof import('./src/components/schema/SchemaTimeline.vue')['default']
     SearchOverlay: typeof import('./src/components/layout/SearchOverlay.vue')['default']
     ServicePill: typeof import('./src/components/monitor/ServicePill.vue')['default']

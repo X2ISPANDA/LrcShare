@@ -67,6 +67,13 @@
             </p>
           </div>
 
+          <p
+            v-if="entry.id === selectedId && entry.tables.length === 0 && entry.functions.length === 0"
+            class="timeline-card__hint"
+          >
+            该脚本正文里没有直接出现表或函数（多为数据修复 / 权限 / 配置类脚本），因此左侧没有可高亮的对象。
+          </p>
+
           <div v-if="entry.id === selectedId" class="timeline-card__foot">
             <span>{{ entry.file }}</span>
             <span v-if="entry.commit">@{{ entry.commit }}</span>
@@ -222,6 +229,13 @@ const emit = defineEmits<{
   border-top: 1px dashed #f1f5f9;
   max-height: 240px;
   overflow-y: auto;
+}
+
+.timeline-card__hint {
+  margin-top: 8px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: #b0b7c3;
 }
 
 .timeline-card__body p {

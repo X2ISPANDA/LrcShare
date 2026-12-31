@@ -1,5 +1,26 @@
 {
-  "generatedAt": "2026-12-31T02:43:42.357Z",
+  "generatedAt": "2026-12-31T03:34:59.214Z",
+  "functionDocs": {
+    "normalize_duration": "创建时长归一化函数（纯函数；规则见 MD 文档第二节）",
+    "admin_merge_contributors": "合并 RPC 全量重定义（纳入 music_shares） 契约与 11 号完全一致（p_source / p_target / p_profile 八字段）， 仅新增：music_shares 引用置换、守卫白名单、返回 music_shares_moved。",
+    "music_shares_set_updated_at": "库内无通用函数：建私有函数（CREATE OR REPLACE 保证可重跑）",
+    "check_music_share_dup": "查重 RPC：四处命中查询统一追加 deleted_at IS NULL（其余逻辑逐字保留）",
+    "tg_delete_music_shares_on_contributor_del": "删除贡献者 → 级联物理删除其歌曲分享（全部状态）",
+    "search_songs": "50 · search_songs 性能重构（艺术家词表按歌物化，消除每 token 重算） ═══ 问题 ═══ /v1/search 对宽泛关键词（\"a\"、\"a b\"）必 502。原因不是 trgm 索引缺失，而是： PostgREST 的 pgRpc 带 Prefer: count=exact（cloudflar",
+    "search_songs_structured": "① 结构化搜索：同样补 cover_backup（签名与所有复核分支逻辑原样保留）",
+    "get_active_api_key_hashes": "Worker 查询用 RPC（SECURITY DEFINER） Worker 用 anon key 调用，RLS 不允许 anon 直读 api_keys 表。 此函数以表所有者权限执行，仅返回 active 状态的 key_hash 数组（不含 name/note 等）。 key_hash 为 SHA-256，不可",
+    "is_admin": "── 管理员判定函数（SECURITY DEFINER，绕过 RLS 读取 app_metadata）──────",
+    "get_banned_ips": "Worker 查询用 RPC（SECURITY DEFINER） Worker 用 anon key 调用，RLS 不允许 anon 直读 banned_ips 表。 此函数以表所有者权限执行，仅返回生效中的 IP 字符串数组（不含 reason 等管理字段）。 过期行（expires_at <= now()）不返回，",
+    "comment_create": "创建评论/回复：校验同一 thread、父评论可见，并原子维护主评论回复数。",
+    "comment_moderate": "自删/管理员处置：软删清空正文；隐藏保留正文供管理员恢复；彻底删除仅限管理员。 回复计数只在 visible -> deleted/hidden、hidden -> visible 或物理删除时变化。",
+    "comment_toggle_like": "点赞原子切换：锁定评论计数行，避免并发 insert/delete 后重复加减。",
+    "get_public_contributors": "贡献者目录列表页用的是另一个函数（get_public_contributors），头像同样只取 u.image， 一并补同样的 QQ 兜底，否则列表页仍是默认头像。返回列与排序逻辑保持不变。",
+    "get_public_contributor": "单个贡献者主页（按 id 直取未停用账号，脱离目录收录规则）",
+    "get_public_contributor_profiles": "批量补作者名（停用账号仍返回昵称/头像，保住既有作品署名）",
+    "audit_contributor_orphans": "孤儿审计：返回四表各自的孤儿引用数；全 0 表示归属一致",
+    "log_api_usage": "只入账不判配额（鉴权失败/封禁 IP 的请求走这条）",
+    "cleanup_api_usage": "定时清理（由 systemd timer 调 cleanup_api_usage）"
+  },
   "entries": [
     {
       "id": "56",
@@ -31,7 +52,12 @@
           "text": "CREATE OR REPLACE；授权沿用 sql/40 的口径（REVOKE 后只授予 anon/authenticated）。 ============================================================================"
         }
       ],
-      "tables": [],
+      "tables": [
+        "auth_user",
+        "lyric_versions",
+        "music_shares",
+        "songs"
+      ],
       "functions": [
         "get_public_contributor_profiles",
         "get_public_contributors"
@@ -83,7 +109,10 @@
         }
       ],
       "tables": [
-        "music_shares"
+        "auth_user",
+        "lyric_versions",
+        "music_shares",
+        "songs"
       ],
       "functions": [
         "check_music_share_dup",
@@ -112,7 +141,9 @@
           "text": "DROP POLICY IF EXISTS + CREATE POLICY，可重复执行。 生效：RLS 策略变更无需 NOTIFY pgrst，下一次查询即生效。  另注（本脚本不处理，留待单独决策）： uq_music_shares_approved_platform / uq_music_shares_approved_song 的唯一索引谓词是 status='approved'，软删行仍占位。垃圾箱中的分享若要重新投稿同一平台内容， 会撞唯一索引（409）。如需放开，需另写 DDL 把谓词改为 status='approved' AND deleted_at IS NULL。 ============================================================================"
         }
       ],
-      "tables": [],
+      "tables": [
+        "music_shares"
+      ],
       "functions": []
     },
     {
@@ -156,7 +187,12 @@
           "text": "撤销 sql/47：站长公开联系邮箱由 service@lrcshare.com 改回 lrcshare@qq.com  起因：service@lrcshare.com 由 Cloudflare Email Routing 收信转发（MX = route*.mx.cloudflare.net）， 只具备收信能力，不具备发信能力。把它作为发件地址需要 Google Workspace 或第三方发信服务， 成本不划算，故整体回退到原有 QQ 邮箱。  影响面与 sql/47 严格对称（4 处）： public.articles.about.content public.settings(admin_email) identity.auth_user.contact_value public.contributors_retired_20261222.contact_value  明确不改：登录"
         }
       ],
-      "tables": [],
+      "tables": [
+        "articles",
+        "auth_user",
+        "contributors_retired_20261222",
+        "settings"
+      ],
       "functions": []
     },
     {
@@ -173,7 +209,10 @@
           "text": "50 · search_songs 性能重构（艺术家词表按歌物化，消除每 token 重算）  ═══ 问题 ═══ /v1/search 对宽泛关键词（\"a\"、\"a b\"）必 502。原因不是 trgm 索引缺失，而是： PostgREST 的 pgRpc 带 Prefer: count=exact（cloudflare/open-api.js L580-595）， PostgREST 会为取精确总数把 set-returning RPC 执行两遍；而 anon 角色 statement_timeout = 3s（全局收紧，不能为个别端点放宽）。 单跑已 2.6s 的 search_songs，两遍必然触发 57014。  实测分解（生产库 lrcshare_restore_p3，published 779 首，psql 直连）： recall 臂（search_text LIKE + "
         }
       ],
-      "tables": [],
+      "tables": [
+        "artists",
+        "songs"
+      ],
       "functions": [
         "search_songs"
       ]
@@ -223,7 +262,12 @@
           "text": "============================================================================= 47-contact-email-update.sql 全站联系邮箱更换：lrcshare@qq.com → service@lrcshare.com（数据层）  改动范围（4 处）： 1. public.articles                       关于页文章 content（4 处：邮件投稿 / 帮忙制作 / 联系我们 / 侵权投诉） 2. public.settings                       admin_email（审核邮件底部联系邮箱 + 新投稿通知收件人） 3. identity.auth_user                    contact_value 公开联系方式（实测仅 c"
         }
       ],
-      "tables": [],
+      "tables": [
+        "articles",
+        "auth_user",
+        "contributors_retired_20261222",
+        "settings"
+      ],
       "functions": []
     },
     {
@@ -248,7 +292,11 @@
           "text": "重复执行命中 0 行。不改 schema、不改权限、不删数据。 ============================================================================"
         }
       ],
-      "tables": [],
+      "tables": [
+        "auth_user",
+        "music_shares",
+        "submissions"
+      ],
       "functions": []
     },
     {
@@ -274,7 +322,7 @@
         }
       ],
       "tables": [
-        "identity"
+        "auth_user"
       ],
       "functions": []
     },
@@ -297,7 +345,7 @@
         }
       ],
       "tables": [
-        "identity"
+        "auth_invite_token"
       ],
       "functions": []
     },
@@ -319,7 +367,12 @@
           "text": "40 号脚本上线后暴露三处口径问题，本脚本重定义三个只读函数修正： 1) get_public_contributor：原复用目录函数 → 未开目录开关/仅投版本账号主页 404； 改为按 id 直取未停用账号（不再受目录收录规则限制）。 2) get_public_contributor_profiles：原排除停用账号 → 停用后其已发布作品作者名 静默消失；改为停用账号仍返回昵称/头像（仅目录与下拉排除停用）。 3) get_public_contributors：目录收录原只看歌曲/分享，漏掉「仅投歌词版本」账号； 纳入已发布 lyric_versions 计数（song_count 仍按旧口径只统计歌曲）。 另：历史 43 位贡献者迁移时若未置 show_in_contributors=true，无作品账号会从名单 消失；本脚本对 contributor_legacy_id 非空"
         }
       ],
-      "tables": [],
+      "tables": [
+        "auth_user",
+        "lyric_versions",
+        "music_shares",
+        "songs"
+      ],
       "functions": [
         "get_public_contributor",
         "get_public_contributor_profiles",
@@ -340,10 +393,7 @@
           "text": "============================================================================ 42 · 归档 public.contributors 与迁移映射表（先改名，30 天后才 DROP） ---------------------------------------------------------------------------- 前置（必须已全部完成）： * 39 账号侧 sort / avatar_backup 已回填； * 40 公开只读函数已上线且前端已切读（贡献者名单 / 主页 / 歌曲卡 / 分享卡 / 歌词版本 / SSG）； * 41 四表外键已摘除，audit_contributor_orphans() 全 0； * 后台贡献者页与合并入口已下线，审核写入改走 admin-accounts。  "
         }
       ],
-      "tables": [
-        "contributors",
-        "identity"
-      ],
+      "tables": [],
       "functions": []
     },
     {
@@ -361,6 +411,7 @@
         }
       ],
       "tables": [
+        "auth_user",
         "lyric_versions",
         "music_shares",
         "songs",
@@ -388,7 +439,11 @@
           "text": "浏览器角色 anon / authenticated 对 identity schema 没有 USAGE（32 号脚本）， PostgREST 也无法把 identity 作为嵌入表查询。因此贡献者名单、贡献者主页、 歌曲/分享/歌词版本的作者名，统一改为 public schema 下的只读 SECURITY DEFINER 函数。  返回列与现有前端 Contributor 类型保持一致，前端组件不需要跟着改数据结构： id, name, avatar, avatar_backup, bio, public_bio, contact_value, public_contact, is_owner, created_at, sort, tags, song_count  口径： * 目录收录：status <> 'disabled' 且（show_in_contributors 或 有"
         }
       ],
-      "tables": [],
+      "tables": [
+        "auth_user",
+        "music_shares",
+        "songs"
+      ],
       "functions": [
         "get_public_contributor",
         "get_public_contributor_options",
@@ -415,7 +470,7 @@
         }
       ],
       "tables": [
-        "identity"
+        "auth_user"
       ],
       "functions": []
     },
@@ -438,7 +493,8 @@
         }
       ],
       "tables": [
-        "identity"
+        "auth_two_factor",
+        "auth_user"
       ],
       "functions": []
     },
@@ -457,7 +513,10 @@
         }
       ],
       "tables": [
-        "identity"
+        "auth_email_send_log",
+        "auth_invite_email_code",
+        "auth_invite_token",
+        "auth_user"
       ],
       "functions": []
     },
@@ -475,7 +534,13 @@
           "text": "============================================================================ 36 · 旧 contributors → auth_user 账号归属只读审计 ---------------------------------------------------------------------------- 适用：已执行 32~35 的 v4 库；主库执行前需按实际认证 schema 调整 identity。 性质：纯只读。不创建表、不插入/更新/删除、不预建账号、不回填作品。  用途： 1. 盘点旧贡献者与 auth_user 的显式绑定、邮箱候选和冲突； 2. 盘点 songs / lyric_versions 的旧归属及可恢复的发布引用； 3. 分开审计 submissions / music_share"
         }
       ],
-      "tables": [],
+      "tables": [
+        "auth_user",
+        "lyric_versions",
+        "music_shares",
+        "songs",
+        "submissions"
+      ],
       "functions": []
     },
     {
@@ -493,7 +558,7 @@
         }
       ],
       "tables": [
-        "identity"
+        "auth_user"
       ],
       "functions": []
     },
@@ -512,7 +577,7 @@
         }
       ],
       "tables": [
-        "identity"
+        "auth_user"
       ],
       "functions": []
     },
@@ -559,7 +624,13 @@
         }
       ],
       "tables": [
-        "identity"
+        "auth_account",
+        "auth_email_send_log",
+        "auth_email_verification_link",
+        "auth_rate_limit",
+        "auth_session",
+        "auth_user",
+        "auth_verification"
       ],
       "functions": []
     },
@@ -582,7 +653,8 @@
         }
       ],
       "tables": [
-        "auth_email_verification_link"
+        "auth_email_verification_link",
+        "auth_user"
       ],
       "functions": []
     },
@@ -727,7 +799,9 @@
           "text": "终止与第三方歌词库 LunaBeat TTML HUB 的同步接入。 - 同步链路（Cloudflare Worker / GitHub Actions / Node 脚本）与后台管理页已从代码库移除 - 已入库歌词版本（lyric_versions.source = 'ttml-hub'）与「来自 TTML Hub」署名**保留** - 本脚本仅删除同步过程使用的两张中间表，不影响 lyric_versions 及任何歌/版本数据  说明： - 两张表的 RLS policy / 索引 / CHECK 约束随 DROP TABLE 一并删除 - lyric_versions 无外键引用这两张表，DROP 无级联影响 ============================================================================"
         }
       ],
-      "tables": [],
+      "tables": [
+        "lyric_versions"
+      ],
       "functions": []
     },
     {
@@ -841,7 +915,13 @@
           "text": "19-image-backup 给 songs/albums/artists/contributors 加了 *_backup 列后： ① search_songs / search_songs_structured 声明 RETURNS SETOF songs（表已 21 列）， 但内部 RETURN QUERY 仍是旧的 20 列显式列表 → 42804 失配，线上搜索直接报错； ② get_artist_songs / get_top_artists / get_top_contributors 的 RETURNS TABLE 显式列不含备份列，前台经 RPC 拿到的数据无法被图片源拦截器替换。  注意： ② 的三个函数是匿名 TABLE 返回类型，加列 = 改返回类型，CREATE OR REPLACE 不允许， 必须 DROP 后重建；DROP 会清掉 EXECUTE 授权，故末"
         }
       ],
-      "tables": [],
+      "tables": [
+        "album_contributors",
+        "albums",
+        "artists",
+        "song_contributors",
+        "songs"
+      ],
       "functions": [
         "get_artist_songs",
         "get_top_artists",
@@ -868,7 +948,6 @@
         "albums",
         "articles",
         "artists",
-        "contributors",
         "friends",
         "music_shares",
         "songs"
@@ -889,7 +968,9 @@
           "text": "============================================================ 18 · 专辑封面迁移：阿里云 OSS → B站图床（i0.hdslb.com） 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（单事务，任一失败整体回滚；幂等可重跑）。  背景（2026-10）： 25 张专辑封面由原阿里云 OSS 地址迁移到 B站开放平台图床。 仅按 id 更新 public.albums.cover 一列；name/year/initial/ description/created_at 等其他列一律不动。 歌曲卡片、歌曲详情等位置的专辑封面均为查询时实时 join albums 表取得（src/lib/api.ts 装饰字段 album_cover，无冗余 快照列），本更新提交后全站自动生效，无需"
         }
       ],
-      "tables": [],
+      "tables": [
+        "albums"
+      ],
       "functions": []
     },
     {
@@ -972,8 +1053,10 @@
         }
       ],
       "tables": [
-        "contributors",
-        "music_shares"
+        "lyric_versions",
+        "music_shares",
+        "songs",
+        "submissions"
       ],
       "functions": [
         "admin_merge_contributors",
@@ -1037,7 +1120,11 @@
           "text": "============================================================ 11 · 贡献者账号合并 RPC（后台「合并账号」功能） 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（函数创建 + 权限收口包在一个事务里，任一失败整体回滚）， 幂等可重跑（CREATE OR REPLACE）。事务提交后自动执行文末验证查询。  语义：① 按 p_profile 给保留账号写入逐字段挑选后的个人资料 ② 把源账号 p_source 的全部引用（songs / lyric_versions / submissions 三张表的 contributor_id）置换为目标账号 p_target ③ 删除源账号。 单次 RPC 调用 = 单个事务，任一环节失败整体回滚，不会半写。  p_profile 契约（"
         }
       ],
-      "tables": [],
+      "tables": [
+        "lyric_versions",
+        "songs",
+        "submissions"
+      ],
       "functions": [
         "admin_merge_contributors"
       ]
@@ -1057,7 +1144,8 @@
         }
       ],
       "tables": [
-        "_backup_duration_20261005"
+        "songs",
+        "submissions"
       ],
       "functions": [
         "normalize_duration"

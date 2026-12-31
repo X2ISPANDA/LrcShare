@@ -7,38 +7,30 @@
       v-else
       :nodes="flowNodes"
       :edges="flowEdges"
-      :nodes-draggable="false"
       :nodes-connectable="false"
       :elements-selectable="true"
       :zoom-on-double-click="false"
-      :min-zoom="0.2"
+      :min-zoom="0.15"
       :max-zoom="2"
       :default-viewport="{ x: 24, y: 64, zoom: 0.6 }"
       @node-click="onNodeClick"
       @pane-click="emit('clear')"
       @nodes-initialized="onNodesInitialized"
     >
-      <template #node-domain="{ data }">
-        <div class="domain-label">
-          <span class="domain-label__title">{{ data.label }}</span>
-          <span class="domain-label__hint">{{ data.hint }}</span>
-        </div>
-      </template>
-
       <template #node-table="{ data }">
-        <div class="schema-node schema-node--table">
+        <div class="schema-node schema-node--table" :style="{ width: `${data.width}px`, borderLeftColor: data.color }">
           <span class="schema-node__title" :title="data.label">{{ data.label }}</span>
           <span class="schema-node__meta">
-            <span class="schema-node__schema">{{ data.schema }}</span>
+            <span class="schema-node__badge" :style="{ color: data.color }">{{ data.domainLabel }}</span>
             {{ data.columns }} 列 · FK {{ data.references }}↗ {{ data.referencedBy }}↘
           </span>
         </div>
       </template>
 
       <template #node-function="{ data }">
-        <div class="schema-node schema-node--function">
-          <span class="schema-node__title" :title="data.signature">{{ data.label }}</span>
-          <span class="schema-node__meta">{{ data.kind }} · 关乎 {{ data.tables }} 表</span>
+        <div class="schema-node schema-node--function" :style="{ width: `${data.width}px` }" :title="data.description">
+          <span class="schema-node__title">{{ data.label }}</span>
+          <span class="schema-node__meta">{{ data.role }} · {{ data.tables }} 表</span>
         </div>
       </template>
     </VueFlow>
@@ -76,11 +68,6 @@ const emit = defineEmits<{
 const hydrated = useHydrated()
 const { fitView, zoomIn, zoomOut } = useVueFlow()
 
-/** 只有「表 / 函数」节点可点，域标签是纯视觉分区 */
-function isInteractive(node: GraphNode): boolean {
-  return node.type === 'table' || node.type === 'function'
-}
-
 function nodeClass(id: string): string {
   const classes: string[] = []
   if (props.selectedId === id) classes.push('is-active')
@@ -89,16 +76,18 @@ function nodeClass(id: string): string {
 }
 
 const flowNodes = computed(() =>
-  props.nodes.map(node => ({
-    ...node,
-    class: isInteractive(node) ? nodeClass(node.id) : '',
-  })),
+  props.nodes.map(node => {
+    const classes = [nodeClass(node.id)]
+    // 函数节点默认弱化：不选中任何东西时，让表的骨架先浮出来
+    if (node.type === 'function' && props.focusIds.size === 0) classes.push('is-quiet')
+    return { ...node, class: classes.filter(Boolean).join(' ') }
+  }),
 )
 
 const flowEdges = computed(() =>
   props.edges.map(edge => {
     const classes: string[] = []
-    if (edge.id.startsWith('fn-edge:')) classes.push('is-fn-edge')
+    if (edge.id.startsWith('fn-edge')) classes.push('is-fn-edge')
     if (props.focusIds.size > 0) {
       const focused = props.focusIds.has(edge.source) && props.focusIds.has(edge.target)
       if (!focused) classes.push('is-dim')
@@ -107,19 +96,22 @@ const flowEdges = computed(() =>
   }),
 )
 
-function onNodeClick(payload: { node: { id: string, type?: string } }) {
+function onNodeClick(payload: { node: { id: string } }) {
   const node = payload?.node
   if (!node) return
-  if (node.type !== 'table' && node.type !== 'function') return
-  emit('select', node.id, node.type)
+  emit('select', node.id, node.id.startsWith('fn:') ? 'function' : 'table')
 }
 
 /**
  * 首帧节点尺寸测量完成后才 fitView：容器尺寸为 0 时 fitView 会算出 NaN 视图。
  * 延后一帧等 VueFlow 写完节点宽高。
+ *
+ * minZoom 0.72：90 个节点（35 表 + 55 函数）铺开约 1700×1780，硬 fit 会把缩放压到 0.35，
+ * 字全糊掉。这里宁可让图超出一屏（可拖动平移），也保证一进来就能读。
+ * 要看全貌点右下角「适应画布」（那个按钮不带 minZoom）。
  */
 function onNodesInitialized() {
-  requestAnimationFrame(() => fitView({ padding: 0.08 }))
+  requestAnimationFrame(() => fitView({ padding: 0.08, minZoom: 0.72 }))
 }
 </script>
 
@@ -129,7 +121,7 @@ function onNodesInitialized() {
   width: 100%;
   border-radius: 12px;
   overflow: hidden;
-  background: #fbfbfd;
+  background: radial-gradient(circle at 30% 20%, #fdfbff 0%, #fbfbfd 60%);
 }
 
 .schema-canvas__loading {
@@ -175,15 +167,19 @@ function onNodesInitialized() {
   flex-direction: column;
   justify-content: center;
   gap: 3px;
-  width: 152px;
   height: 46px;
   padding: 0 9px;
   border-radius: 9px;
   border: 1px solid #e5e7eb;
+  border-left-width: 4px;
   background: #fff;
-  box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+  box-shadow: 0 1px 3px rgb(15 23 42 / 0.05);
   text-align: left;
-  transition: all 0.15s;
+  transition: box-shadow 0.15s, transform 0.15s;
+}
+
+.schema-node:hover {
+  box-shadow: 0 4px 14px rgb(15 23 42 / 0.1);
 }
 
 .schema-node__title {
@@ -203,76 +199,59 @@ function onNodesInitialized() {
   white-space: nowrap;
 }
 
-.schema-node__schema {
-  color: #c084fc;
-  font-weight: 600;
-}
-
-.schema-node--table {
-  border-color: #dbeafe;
-  background: linear-gradient(180deg, #ffffff 0%, #f5f9ff 100%);
+.schema-node__badge {
+  font-weight: 700;
 }
 
 .schema-node--function {
-  border-color: #f5e0ef;
-  background: linear-gradient(180deg, #ffffff 0%, #fdf6fb 100%);
+  height: 38px;
+  padding: 0 8px;
+  border-left-color: #d8b4fe;
+  background: linear-gradient(180deg, #ffffff 0%, #fdf8ff 100%);
 }
 
-.domain-label {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 152px;
-  text-align: left;
-  pointer-events: none;
+.schema-node--function .schema-node__title {
+  font-size: 10.5px;
 }
 
-.domain-label__title {
-  font-size: 12px;
-  font-weight: 700;
-  color: #374151;
-  letter-spacing: 0.5px;
+.schema-node--function .schema-node__meta {
+  font-size: 9px;
 }
 
-.domain-label__hint {
-  font-size: 9.5px;
-  color: #b0b7c3;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* ===== 选中 / 淡化（作用在 VueFlow 生成的包裹层上） ===== */
+/* ===== 选中 / 淡化 ===== */
 .schema-canvas :deep(.vue-flow__node) {
   transition: opacity 0.2s;
 }
 
 .schema-canvas :deep(.vue-flow__node.is-dim) {
-  opacity: 0.18;
+  opacity: 0.12;
+}
+
+.schema-canvas :deep(.vue-flow__node.is-quiet) {
+  opacity: 0.62;
 }
 
 .schema-canvas :deep(.vue-flow__node.is-active .schema-node) {
   border-color: #ec4899;
-  box-shadow: 0 0 0 2px rgb(236 72 153 / 0.25);
+  box-shadow: 0 0 0 2px rgb(236 72 153 / 0.28), 0 6px 18px rgb(236 72 153 / 0.16);
 }
 
 .schema-canvas :deep(.vue-flow__edge-path) {
-  stroke: #cbd5e1;
-  stroke-width: 1.2;
+  stroke: #f9a8d4;
+  stroke-width: 1.3;
 }
 
 .schema-canvas :deep(.vue-flow__edge.is-fn-edge .vue-flow__edge-path) {
-  stroke: #e9d5f5;
+  stroke: #d8b4fe;
+  stroke-dasharray: 4 3;
   stroke-width: 1;
-  opacity: 0.5;
 }
 
 .schema-canvas :deep(.vue-flow__edge.is-dim) {
-  opacity: 0.08;
+  opacity: 0.07;
 }
 
-.schema-canvas :deep(.vue-flow__edge:not(.is-dim) .vue-flow__edge-path) {
-  stroke: #f472b6;
-  stroke-width: 1.6;
+.schema-canvas :deep(.vue-flow__edge.is-fn-edge:not(.is-dim)) {
+  opacity: 0.55;
 }
 </style>
