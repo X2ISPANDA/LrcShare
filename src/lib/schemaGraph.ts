@@ -258,6 +258,8 @@ function resolveDomain(table: SchemaTable): SchemaDomain {
 // ---------------------------------------------------------------------------
 
 export const TABLE_HEIGHT = 46
+/** 表名超长折两行时的节点高度（标题两行 + 一行 meta） */
+export const TABLE_TWO_LINE_HEIGHT = 60
 export const FUNCTION_HEIGHT = 38
 
 export interface GraphNode {
@@ -434,7 +436,14 @@ export function buildSchemaTopology(options: { includeFunctions: boolean }): Sch
     const domain = resolveDomain(table)
     const center = centerOf(domain.id)
     const degree = table.references.length + table.referencedBy.length
-    const width = 148 + Math.min(degree, 6) * 8
+    // 宽度取「连接度宽度」与「表名长度所需宽度」的较大值：contributors_retired_20261222
+    // 这类长表名此前按固定宽度渲染，标题被省略号截断，只能点开右侧详情才看到全名。
+    // 规则与函数节点完全一致：超过上限折两行，高度同步增加（布局按实际高度居中）。
+    const degreeWidth = 148 + Math.min(degree, 6) * 8
+    const textWidth = table.name.length * 6.4 + 34
+    const width = Math.min(220, Math.max(degreeWidth, textWidth))
+    const twoLine = textWidth > 220
+    const height = twoLine ? TABLE_TWO_LINE_HEIGHT : TABLE_HEIGHT
     // 黄金角错开初始位置，避免同域节点从同一点出发导致重叠
     const jitter = index * 2.399
     const node: SimNode = {
@@ -447,7 +456,7 @@ export function buildSchemaTopology(options: { includeFunctions: boolean }): Sch
       radius: width / 2 + 8,
     }
     simNodes.push(node)
-    return { table, domain, width, node }
+    return { table, domain, width, height, twoLine, node }
   })
 
   const seenEdge = new Set<string>()
@@ -513,7 +522,7 @@ export function buildSchemaTopology(options: { includeFunctions: boolean }): Sch
   let minY = Number.POSITIVE_INFINITY
   for (const item of tableNodes) {
     minX = Math.min(minX, item.node.x - item.width / 2)
-    minY = Math.min(minY, item.node.y - TABLE_HEIGHT / 2)
+    minY = Math.min(minY, item.node.y - item.height / 2)
   }
   for (const item of functionEntries) {
     minX = Math.min(minX, item.node.x - item.width / 2)
@@ -532,7 +541,7 @@ export function buildSchemaTopology(options: { includeFunctions: boolean }): Sch
     nodes.push({
       id: item.node.id,
       type: 'table',
-      position: { x: item.node.x + offsetX - item.width / 2, y: item.node.y + offsetY - TABLE_HEIGHT / 2 },
+      position: { x: item.node.x + offsetX - item.width / 2, y: item.node.y + offsetY - item.height / 2 },
       data: {
         label: item.table.name,
         schema: item.table.schema,
@@ -540,6 +549,8 @@ export function buildSchemaTopology(options: { includeFunctions: boolean }): Sch
         domainLabel: item.domain.label,
         color: item.domain.color,
         width: item.width,
+        height: item.height,
+        twoLine: item.twoLine,
         columns: item.table.columns.length,
         references: item.table.references.length,
         referencedBy: item.table.referencedBy.length,

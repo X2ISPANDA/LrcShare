@@ -18,7 +18,11 @@
       @nodes-initialized="onNodesInitialized"
     >
       <template #node-table="{ data }">
-        <div class="schema-node schema-node--table" :style="{ width: `${data.width}px`, borderLeftColor: data.color }">
+        <div
+          class="schema-node schema-node--table"
+          :class="{ 'schema-node--two-line': data.twoLine }"
+          :style="{ width: `${data.width}px`, height: `${data.height}px`, borderLeftColor: data.color }"
+        >
           <span class="schema-node__title" :title="data.label">{{ data.label }}</span>
           <span class="schema-node__meta">
             <span class="schema-node__badge" :style="{ color: data.color }">{{ data.domainLabel }}</span>

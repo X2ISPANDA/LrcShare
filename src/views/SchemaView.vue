@@ -60,7 +60,10 @@
         />
       </section>
 
-      <aside class="bg-white rounded-2xl shadow-sm p-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto">
+      <aside
+        class="bg-white rounded-2xl shadow-sm p-4 lg:sticky lg:top-20 lg:overflow-y-auto"
+        :style="asideMaxHeight ? { maxHeight: `${asideMaxHeight}px` } : undefined"
+      >
         <SchemaDetail :selected-id="selectedNodeId" @select="onSelectNode" @clear="clearAll" />
         <SchemaTimeline
           :entries="visibleEntries"
@@ -145,8 +148,16 @@ const generatedAtText = computed(() => {
 })
 
 const canvasHeight = ref(680)
+/**
+ * 右栏（详情 + 时间线）的高度上限 = 左栏 section 的实际高度（画布高 + p-3 的上下 padding 24px）。
+ * 不绑定时右栏由内容撑开（上限 100vh-6rem），1080p 下能到 984px，底边必然比拓扑卡片长出一截。
+ */
+const asideMaxHeight = ref<number | null>(null)
 function syncCanvasHeight() {
-  canvasHeight.value = window.innerWidth < 1024 ? 440 : 680
+  const desktop = window.innerWidth >= 1024
+  // 矮屏也要能把画布放进视口：桌面按 innerHeight 钳制（下限 420 保证还能看出结构），移动端固定 440
+  canvasHeight.value = desktop ? Math.min(680, Math.max(420, window.innerHeight - 200)) : 440
+  asideMaxHeight.value = desktop ? canvasHeight.value + 24 : null
 }
 onMounted(() => {
   syncCanvasHeight()

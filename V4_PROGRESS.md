@@ -1328,3 +1328,53 @@ E2E 清单结果：
 - `avatar_backup` 仍是低清旧图（内容一致），未重新转存 OSS。
 - 该账号 `status=invited`、邮箱是 `@legacy.invalid` 占位、0 作品，本次只修图片字段，不动账号状态。
 - 若将来又有非 https 值写入，重跑 `sql/58` 即可（兜底语句覆盖全表）。
+
+### 2026-12-31 · /schema 表节点名字截断修复 + 部署脚本清理语句不再误判失败
+
+**现象**：用户反馈 `/schema` 画布上的节点名仍是 `contributors_retired_2...`（省略号截断），点开右侧详情才能看到全名；另有部署日志冒烟全绿却以 `exit code 1` 结束。
+
+**根因**
+1. 上一轮「函数节点宽度自适应」只改了一半：表节点宽度仍写死为 `148 + min(degree,6)*8`（与名字长度无关），标题样式是 `nowrap + ellipsis`。`contributors_retired_20261222`（29 字符，degree=0）只有 148px → 必然截断；全库最长表名 `contributor_account_map_archived_20261222` 41 字符更放不下。
+2. 部署脚本（`deploy/server/ops/deploy.sh` 末尾清理）：`ls | grep -vxF <live> | tail -n +2 | xargs rm`，当「排除 live 后没有别的版本可删」时 `grep -vxF` 退出码 1，脚本开头是 `set -euo pipefail` → 整条部署被判失败。实测该轮部署本身成功（`DEPLOYED_COMMIT=4656070… 05:47:01Z`、`dist` 指向 `dist-20261231054353`、api/web active、home=200），只是没走到 `deploy done`；在服务器按当时状态复现该语句得到 `pipeline_exit=1`。
+
+**改了什么**
+1. `src/lib/schemaGraph.ts`：表节点宽度改为 `max(连接度宽度, 表名长度*6.4+34)` 并钳 220；超 220 折两行（新增 `TABLE_TWO_LINE_HEIGHT=60`）；归一化与定位改用 `item.height`（原来写死 `TABLE_HEIGHT/2`）；节点 data 增加 `height/twoLine`。
+2. `src/components/schema/SchemaCanvas.vue`：表节点复用 `schema-node--two-line` 与 `:style` 的 height，标题允许两行。
+3. `deploy/server/ops/deploy.sh`：清理语句两个分支都以 `|| true` 收尾，并在注释里写清为什么不能省。
+
+**验证**
+- `bash -n deploy.sh` 通过；用 `set -euo pipefail` 复现「排除 live 后无候选」场景，加 `|| true` 后正常继续（输出 `CLEANUP_FAILSAFE_OK`）。
+- `npm run type-check`、`npm run build:client` 通过。
+- 浏览器实测（`http://localhost:17321/schema`，dev server）：`contributors_retired_20261222` 完整显示、`scrollWidth === width`（197=197）、无省略号；`contributor_account_map_archived_20261222` 折两行完整显示（宽 207.6px、高 56.6px）；节点间无重叠压字。
+
+**未覆盖 / 已知**
+- 视觉验证在 1280 宽窗口 + 默认缩放 0.72 下完成；移动端（画布 440 高）节点更密，长表名折行后仍然可读但更挤，未逐机型实测。
+- 部署脚本改动要等下一次真实部署才验证到（届时 Actions 不应再标红）；服务器上 `/opt/lrcshare/ops/deploy.sh` 会在下次部署的 `0/9` 自动同步。
+- 另发现：服务器构建目录不是 git 仓库，`gen-schema-history.mjs` 的 `git log` 取不到提交日期，部署日志里 `有日期 0`，即线上 `/schema` 时间线日期为空（本地 baseline 有 46 条日期，但部署会被服务器重新生成覆盖）。本次未处理。
+
+### 2026-12-31 · /schema 两栏底边对齐（时间轴不再比拓扑长一截）
+
+**现象**：`/schema` 右栏（详情 + 时间线）底边总比左侧拓扑卡片长一点，显得不齐。
+
+**根因**：左栏高度 = `canvasHeight`（桌面 680）+ `p-3` 上下 padding 24 = 704px；右栏由内容撑开，上限是 `lg:max-h-[calc(100vh-6rem)]`（1080p 下 984px），外层 grid 是 `items-start`，两栏各算各的高度 → 右栏必然更长。
+
+**改了什么**（`src/views/SchemaView.vue`）
+1. 新增 `asideMaxHeight`：桌面端 = `canvasHeight + 24`，直接作为右栏 `maxHeight`（`lg:max-h-[calc(100vh-6rem)]` 删除），右栏内容超出时在卡片内部滚动。
+2. `syncCanvasHeight()` 桌面端改为 `min(680, max(420, innerHeight - 200))`：矮屏时画布跟着视口缩小，不会再把拓扑卡片撑出屏幕。
+
+**验证**
+- 浏览器实测（窗口 1707×1067）：左栏 section 与右栏 aside 的 `getBoundingClientRect().bottom` 均为 `1063.4167`，差值 **0px**；右栏 `scrollHeight 5617 > clientHeight 704`，滚动发生在卡片内部。
+- `npm run type-check`、`npm run build:client` 通过。
+
+**矮屏实测**（Chrome DevTools MCP 设备指标仿真，真实视口，滚动 300px 后取 sticky 位置）
+
+| 视口 | 画布高 | 左栏高 | 右栏高 | bottom 差 | 横向滚动 | sticky 后右栏是否完整可见 | 右栏内部滚动 |
+|---|---|---|---|---|---|---|---|
+| 1024×640 | 440 | 464 | 464 | 0 | 无 | top 67.4 / bottom 531.4 ≤ 640 ✅ | 有 |
+| 1280×720 | 520 | 544 | 544 | 0 | 无 | top 59.4 / bottom 603.4 ≤ 720 ✅ | 有 |
+| 1366×768 | 568 | 592 | 592 | 0 | 无 | top 59.4 / bottom 651.4 ≤ 768 ✅ | 有 |
+| 900×700（<1024 单列） | 440 | 464 | 4240（不限高） | 不适用 | 无 | 上下排列，无对齐问题 | 无（整页滚动） |
+
+**未覆盖**
+- 未在真机（iOS Safari / Android Chrome）上验证，只在桌面 Chrome 的设备指标仿真下测过；滚动隐藏地址栏导致的视口抖动未覆盖。
+

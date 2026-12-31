@@ -122,10 +122,14 @@ echo "bytes=$(wc -c < /tmp/_deploy_home.html) 空态=$(grep -c '暂无艺术家'
 # 而符号链接还没切换，`dist` 立刻悬空，SSR 读不到 client/index.ssr.html，全站 500
 # （2026-12-31 03:45–03:48 实测空窗 3 分钟：Actions 与自拉兜底对同一 commit 各建了一个 RELEASE）。
 current_release=$(readlink -f "$SRC/dist" 2>/dev/null || true)
+# 末尾 `|| true` 不能省：`grep -vxF` 在「排除 live 后没有其它版本可删」时退出码是 1，
+# 配合 set -euo pipefail 会把一次完全成功的部署判成失败（2026-12-31 05:47 实测：
+# 冒烟 home=200 全绿，却因这条清理返回 1 而没走到 deploy done，Actions 标红）。
+# 清理旧版本属尽力而为，不得决定部署结论。
 if [ -n "$current_release" ]; then
-  ls -dt "$SRC"/dist-* 2>/dev/null | grep -vxF "$current_release" | tail -n +2 | xargs -r rm -rf
+  ls -dt "$SRC"/dist-* 2>/dev/null | grep -vxF "$current_release" | tail -n +2 | xargs -r rm -rf || true
 else
-  ls -dt "$SRC"/dist-* 2>/dev/null | tail -n +3 | xargs -r rm -rf
+  ls -dt "$SRC"/dist-* 2>/dev/null | tail -n +3 | xargs -r rm -rf || true
 fi
 
 echo "[$(date -u +%H:%M:%S)] deploy done"
