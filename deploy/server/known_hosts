@@ -1,0 +1,20 @@
+# ============================================================================
+# 服务器主机公钥（known_hosts）—— 供 GitHub Actions 校验 VPS 身份
+# ----------------------------------------------------------------------------
+# 为什么固化在仓库、不再用 ssh-keyscan：
+#   ssh-keyscan 会按「每种主机密钥算法各开一条并发连接」去探测，其中包含
+#   sk-ecdsa-sha2-nistp256@openssh.com / sk-ssh-ed25519@openssh.com（FIDO 安全密钥）。
+#   本服务器没有这两类主机密钥，sshd 记为
+#     "Unable to negotiate ... no matching host key type found. Their offer: sk-..."
+#   一次探测产生 4~5 条 preauth 失败，fail2ban 的 sshd jail 直接把 runner 的
+#   Azure IP 封掉，紧接着的 rsync 就报 "Connection closed by ... port 32929"。
+#   （2026-12-31 实测：一次运行即触发封禁，40.124.102.82 / 20.118.28.210 /
+#     20.99.246.106 三个 runner IP 被 ban）
+#
+# 主机公钥本身是公开信息，入库无泄密风险。
+# 端口是 32929（不是 22），因此主机字段必须写成 [host]:port 形式。
+# __VPS_HOST__ 由工作流用仓库 Secret VPS_HOST 替换，避免把地址写死。
+# ============================================================================
+[__VPS_HOST__]:32929 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPj4XCNhmIiFybwnoIWOkZ1Cg9wYJOLsKDKkEzZn+U/v
+[__VPS_HOST__]:32929 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBAbuwIfMsigInI+su2Nbp1bRs7p4BNK5PeAyFCXT4hI8jW/R3FEL/nrNCA40H5ilLSFu0n/wMxiit/g4QvF/ERg=
+[__VPS_HOST__]:32929 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCsbjPIpkf3N58Kh+5stuJuXrAupeLifyLDk4awGvH/W/C2dJSx2s/M8yqogTZcWWwsKu7bMKW02sHxBhHcXyKCoVrYSqUTwDOiiDk/TDfPzzEkRotO+6U6kHZr+HZFfb5SON63u6kv9m11nEavQ4o9vUPaYyhu1yCWZccgExA172V7+4pEDddrDoSNYnRm12oURu2nDk7WbBuihTc9ricpilWWl6NK0+ASlesLDLkjhFK/AEN8138APOgAQoWdJVLcKcItzuR6VvTdrY1xrmcPKGduk4y8c75VO2yH+4HmOU3Xqb0PedwKRrFwYXco7wBi2uLrZfL8xpPoextougetQZw1fIHuLt/dKphIf1ZSHP6VhdqxcLe2teeg+fBPf/IB0f9JCMi84pVvDtnPA6gIKMft8/WVPbiAMIzPz6nGcrEyGME86exfq2nWIpnCwVKJvcnN2X5PaFZGQmq2lcvHoZc7SvoJPbOZZT7S354bH6uR06YrTCj3XlzRCq9A1P0=

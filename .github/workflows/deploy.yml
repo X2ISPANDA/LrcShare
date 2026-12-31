@@ -9,6 +9,8 @@ name: Deploy to VPS
 #   VPS_HOST      服务器地址
 #   VPS_USER      登录用户（lrcshare）
 #   VPS_SSH_KEY   该用户的私钥全文（含 BEGIN/END 行）
+# 服务器主机公钥不放在 Secret 里，而是固化在 deploy/server/known_hosts（见该文件头注释）：
+# 用 ssh-keyscan 动态探测会被 fail2ban 当成攻击，每次运行先把自己的 runner IP 封掉。
 # 任一缺失时会跳过部署并给出提示，不会把工作流刷成红色。
 
 on:
@@ -42,7 +44,14 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -p 32929 -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+          # 主机公钥固化在 deploy/server/known_hosts（端口 32929，[host]:port 形式），
+          # 不用 ssh-keyscan：它会探测服务器没有的 FIDO 主机密钥类型（sk-ssh-ed25519 等），
+          # 每次产生 4~5 条 preauth 失败，fail2ban 立刻把 runner 的 IP 封掉，
+          # 紧随其后的 rsync 就报 "Connection closed by ... port 32929"。
+          sed 's|__VPS_HOST__|${{ secrets.VPS_HOST }}|g' deploy/server/known_hosts > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          # 校验确实拿到了主机公钥条目，避免空文件静默通过到下一步
+          test -s ~/.ssh/known_hosts || { echo "known_hosts 为空，停止"; exit 1; }
 
       - name: 同步源码到服务器
         if: steps.guard.outputs.skip == 'false'
