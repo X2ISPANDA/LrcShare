@@ -131,7 +131,13 @@ const email = ref('')
 const password = ref('')
 const loading = ref(false)
 const error = ref('')
-const redirect = computed(() => safeRedirect(route.query.redirect))
+const redirect = computed(() => {
+  const target = safeRedirect(route.query.redirect)
+  // 回跳目标落在认证页本身说明这是个坏值（历史上出现过 /login?redirect=/login… 一路叠加），
+  // 登录成功后跳回认证页只会原地打转，这里回退到默认的去向。
+  const authPaths = ['/login', '/register', '/forgot-password', '/reset-password', '/verify-email']
+  return authPaths.includes(target.split('?')[0]) ? '/account/submissions' : target
+})
 const registerLink = computed(() => `/register?redirect=${encodeURIComponent(redirect.value)}`)
 
 const mode = ref<'password' | 'twoFactor'>('password')

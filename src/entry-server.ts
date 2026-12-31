@@ -52,7 +52,7 @@ export async function render(
   app.provide(ID_INJECTION_KEY, { prefix: 1024, current: 0 })
   app.provide(ZINDEX_INJECTION_KEY, { current: 0 })
 
-  // 守卫内部对 /admin/** 会查 Supabase 会话、对账号页在 SSR 下直接放行，均无 window 依赖
+  // 守卫内部对站长专属页会查 is_owner、对账号页在 SSR 下直接放行，均无 window 依赖
   const router = createRouter({ history: createMemoryHistory(), routes })
   setupAdminGuard(router)
   app.use(router)

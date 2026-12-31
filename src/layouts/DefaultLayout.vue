@@ -4,17 +4,20 @@
     <main class="flex-1">
       <router-view v-slot="{ Component }">
         <!-- 普通页面以 route.path 为 key：同路由不同参数强制重建，query 变化不重建。
-             用户中心统一使用 /account，确保嵌套标签切换时外壳与 KeepAlive 不被销毁。 -->
+             用户中心与管理后台共用同一个外壳，二者统一归一到 /workspace，切换时外壳不重建。 -->
         <component :is="Component" :key="viewKey" />
       </router-view>
     </main>
     <div v-if="showComments" class="max-w-6xl mx-auto w-full px-3 sm:px-6 pb-8">
       <CommentThread />
     </div>
-    <AppFooter />
+    <div :class="isWorkspace ? 'md:hidden' : ''">
+      <AppFooter />
+    </div>
     <SearchOverlay />
     <ImgPreview />
-    <!-- 歌曲分享：全局浮动播放器（SPA 跨路由常驻保活）；随机推荐卡已收敛到首页 -->
+    <!-- 歌曲分享：全局浮动播放器（SPA 跨路由常驻保活）；随机推荐卡已收敛到首页。
+         管理页与用户中心共用同一外壳，浮球一并在场：若隐藏浮球，进站自动播放会变成「有声音没控件」。 -->
     <MusicPlayerDock />
   </div>
 </template>
@@ -40,8 +43,18 @@ const showComments = computed(() => {
   if (path.startsWith('/r/') || path.startsWith('/v/')) return false
   return !!route.name && route.name !== 'not-found'
 })
-// 用户中心使用嵌套路由：切换标签必须复用 AccountLayout，否则 KeepAlive 会随外壳一起销毁。
-const viewKey = computed(() => route.path.startsWith('/account/') ? '/account' : route.path)
+// 用户中心与管理后台共用同一个外壳实例（/admin/* 是 /account 记录的绝对路径子路由）：
+// 两个前缀必须归一成同一个 key，否则每切一个管理菜单，外壳都会被重建一次，站长就不是「一个页面」了。
+const viewKey = computed(() => {
+  const path = route.path
+  return path.startsWith('/account') || path.startsWith('/admin') ? '/workspace' : path
+})
+/**
+ * 账号页 / 管理页：桌面端是「双栏独立滚动」外壳（整页高度锁在视口内），
+ * 页脚若留在流里会把页面重新撑出滚动条，侧栏就会跟着窗口滚——
+ * 所以在工作台路径下桌面端隐藏页脚；移动端仍是普通文档流，页脚照常可滚到。
+ */
+const isWorkspace = computed(() => route.path.startsWith('/account') || route.path.startsWith('/admin'))
 
 /** 前台选中文本复制（Ctrl+C / 右键复制）不再追加来源署名，保持复制结果与页面文本一致；
  *  原先统一追加「本内容来自LrcShare + 链接」的监听已移除。 */

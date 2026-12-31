@@ -101,6 +101,16 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '/api': { target: 'http://127.0.0.1:3000', changeOrigin: false },
       },
+      // 后台/账号页按需 import 深层 Element Plus 组件样式：开发服务器首次进入某个后台页时
+      // 才现优化依赖并强制整页重载（日志：optimized dependencies changed. reloading），
+      // 表现为「点几个菜单就整页刷新」。启动时预转换这些入口，把依赖优化提前做完。
+      warmup: {
+        clientFiles: [
+          './src/views/admin/*.vue',
+          './src/views/account/*.vue',
+          './src/layouts/AccountLayout.vue',
+        ],
+      },
     },
     preview: {
       port: 17321,

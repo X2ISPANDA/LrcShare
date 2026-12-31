@@ -511,7 +511,7 @@ export const api = {
     return null
   },
 
-  /** 读取本人投稿详情（/account/submit?edit= 回填用；整包 song_data 按需拉取，不进列表）。
+  /** 读取本人投稿详情（/submit?edit= 回填用；整包 song_data 按需拉取，不进列表）。
    *  - 待审核 / 被拒绝：mode='draft'，整包字段可编辑；
    *  - 已发布：需传 versionId，mode='published'，返回该歌当前元数据 + 该歌词版本信息（修改已发布内容）。 */
   async getSubmissionDraft(id: string, versionId?: string): Promise<{

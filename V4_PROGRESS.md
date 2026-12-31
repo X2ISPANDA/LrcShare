@@ -1503,3 +1503,200 @@ E2E 清单结果：
 - `setupAdminGuard`：首轮 `isOwner` 为 false 时**强制再确认一次**（`init(true)`），避免登录态就绪前的误拒。
 
 **未覆盖**：本地无法用真实口令跑通登录，须部署后由站长在浏览器验证（登录 → 进后台 → 普通账号被拒）。
+
+### 2026-12-31 · 后台与用户中心统一为一个外壳（账号 3 项 + 管理 17 项同栏）
+
+**目标（站长口径）**：站长登录后只处在一个页面里——自己的账号与管理 17 项在同一个侧栏，不需要在"用户中心"和"管理后台"之间来回跳；投稿是独立流程，不再占用户中心侧栏。
+
+**改动**
+- 新增 `src/lib/adminNav.ts`：17 个后台页面的文案 / 线性图标（Element Plus，弃 emoji）/ 分组（概览·审核·内容·运营·系统）唯一数据源，路由 `meta.title` 与侧栏共同复用。
+- `src/router/index.ts`：17 条管理路由以**绝对路径子路由**挂在 `/account` 记录下（URL 仍为 `/admin/*`），与账号页共用同一个 layout 实例；`meta.requiresOwner` 标记站长专属；`/admin`、`/admin/login` 保留重定向。
+- 投稿拆为独立页：`/submit`（歌词）、`/music-share/submit`（分享）保留登录 + 邮箱验证门槛；`/account/submit`、`/account/music-share/submit` 反向重定向；全站 9 处投稿入口链接同步改新地址。
+- `src/layouts/AccountLayout.vue` 成为唯一外壳：账号 3 项（我的投稿 / 公开资料 / 账号安全）+ 站长「管理」分组；外壳容器固定 `max-w-[1600px]`，**账号页内容列限宽 880px、管理页内容列全宽**（参考 GitHub / Cloudflare 账号设置：容器恒定、内容列窄、细线分区、输入框限宽），切换菜单时侧栏与容器边界不动，不再左右横跳；补挂 `ImgPreview`（后台投稿审核图片预览依赖它）；移动端账号 3 项横滑、管理 17 项折叠纵向。
+- 删除 `src/layouts/AdminLayout.vue`（能力已并入外壳，不留第二套菜单）。
+- `src/layouts/DefaultLayout.vue`：`viewKey` 把 `/account`、`/admin` 归一为 `/workspace`，否则每切一个管理菜单外壳就被重建。
+- `vite.config.ts`：新增 `server.warmup`（预转换后台页 / 账号页）。此前开发时首次进入某些后台页，Vite 会现优化 Element Plus 深层样式并强制整页重载（日志 `optimized dependencies changed. reloading`），看起来像"点菜单整页刷新"；生产构建是完整打包，无此现象。
+- `src/router/index.ts` 守卫：`requiresOwner` 判定**优先**于邮箱验证（管理路由继承 `/account` 的验证要求，站长不能被它挡在门外）；非站长已登录 → `/account/submissions`。
+- `src/views/account/ProfileView.vue`：整页改为「左标题+灰色说明 / 右控件」的行式设置布局（区块用 `divide-y` 细线分隔，输入框限宽 420px、简介 520px，联系两列）；换绑邮箱从输入框 `append` 拆成独立状态标签 + 小按钮，彻底消除「按钮压住已验证徽标」的重叠。
+
+**验证**
+- `npm run type-check`、`npm run build:client` 通过。
+- 浏览器实测（本地 17321，未登录）：`/admin/dashboard` → `/login?redirect=/admin/dashboard`，登录表单可见，控制台无 error（仅 `/api/account/profile` 502 的 warn，因本地函数服务未启动）。
+
+**未覆盖（原因 + 风险）**
+- 站长与普通账号登录后的侧栏形态、17 页只读回归、管理页图片预览、移动端折叠菜单：本地没有可用口令，无法自证；需站长在 `npm run dev`（17321）登录后确认。风险：若 `requiresOwner` 判定或外壳挂载有误，表现是「管理分组不出现」或「切管理页外壳重建」，可直接在浏览器观察到。
+- 写操作类回归（批量审核、发布落库等）本次未执行：这些动作直接改生产数据。
+
+**文档**：`docs/AI交接说明.md` 第 7 节（改为已完成 + 修正 19→17）、`.trae/rules/全站功能清单与影响面矩阵.md`（用户中心 / 投稿 / 管理后台三节重写）、`运维手册.md` 10.2（登记统一外壳与后台菜单的唯一实现位置）、`src/data/changelog.ts`。
+
+**未部署、未提交。**
+
+### 2026-12-31 · 顶栏菜单改用 Element Plus 组件、修登录 redirect 叠加、本地认证库隧道排查
+
+**背景（站长反馈三条）**
+1. 手写下拉太丑：一级菜单后面挂一个 14px 下箭头，竖屏下一级/二级几乎没有层级差，糊成一条列表。
+2. 本地登录报「认证服务暂时不可用，请稍后重试」。
+3. 在登录页反复点顶栏「登录 / 注册」，地址变成 `?redirect=/login?redirect=/login?…` 一层层叠加。
+
+**根因**
+1. 上一版下拉是纯 CSS 手写（`.nav-group` + `.nav-group-panel` + SVG 箭头），移动端二级只靠 `font-size` 差 1px、缩进 14px、背景 `#fcfcfd`（与白色几乎无差），没有分组底色或竖线，所以层级不可辨。
+2. 认证库隧道未起，不是代码问题：函数服务日志为 `[auth] request failed: connect ECONNREFUSED 127.0.0.1:15432`，`netstat` 中 `15432/8001/9998/9101` 全部未监听；链路是 浏览器 → Vite `17321` 代理 `/api` → 本地函数 `3000` → Better Auth 直连 Postgres `127.0.0.1:15432`（靠 SSH 隧道映射）。连接被拒后由 `netlify/functions/auth.mjs` 的统一边界包成 `AUTH_ERROR / 认证服务暂时不可用，请稍后重试`。
+3. `AppNavbar` 的 `loginTarget` 恒为 `{ name: 'login', query: { redirect: route.fullPath } }`：在登录页上 `fullPath` 本身即 `/login?redirect=…`，再点一次就把「登录页」当成回跳目标塞进去一层；`LoginView` 的 `safeRedirect` 只校验「站内绝对路径」，`/login?…` 也合法，所以登录成功后还会跳回登录页。
+
+**改动**
+- `src/components/layout/AppNavbar.vue`：桌面端换成 `<el-menu mode="horizontal" :ellipsis="false" router :default-active="activeMenu">` + `el-sub-menu` / `el-menu-item`；移动端抽屉换成 `<el-menu mode="vertical">`。删除全部手写下拉 CSS（`.nav-group*` / `.nav-caret` / `.mobile-sub`）。
+- 主题化（不覆盖结构）：横向菜单透明底、40px 行高、粉色高亮；弹层（Teleport 到 body，scoped 够不到）另起一个非 scoped `<style>`，全部限定在 `popper-class="nav-submenu-popper"` 下做圆角/阴影/hover。
+- 移动端层级：一级 15px/`#111827`/50px 行高；二级容器 `.el-menu--inline` 用 `#fafafa` 底 + `border-left: 2px solid #fbcfe8`，二级项 14px/`#6b7280`/40px 缩进（Element 自带层级 padding）。字号、底色、缩进、竖线四重区分。
+- 新增 `activeMenu` computed：`/song/:id → /songs`、`/artist/:id → /artists`、`/album/:id → /albums`、`/post/:slug → /posts`、`/contributor/:id → /contributors`，否则详情页顶栏没有高亮项。
+- `loginTarget`：在认证页（login/register/forgot-password/reset-password/verify-email/invite-accept）上不再写入 `redirect`；地址里已有值则沿用，若该值本身指向认证页则丢弃。
+- `src/views/auth/LoginView.vue`：`redirect` 计算增加兜底——回跳目标若是认证页则回 `/account/submissions`，避免登录成功后原地打转。
+- 顶栏右侧间距：搜索框与账号入口（用户中心 / 退出、登录 / 注册）原来零间距紧贴——头部是 `justify-between`，但菜单项 `flex: 1` 吃掉了全部中间空白，剩余两项自然贴在一起。现把两者包进 `.nav-right`（`gap: 16px; margin-left: 16px`），搜索框加 `flex-shrink: 0` 保持 180px 不被压。
+
+**验证**
+- `npm run type-check` 通过。
+- 浏览器实测（桌面 17321）：顶栏 8 个 `menuitem` 同一行；悬停「歌词库」弹出面板（圆角 12px、阴影 `0 12px 30px`），含 歌曲/歌手/专辑/歌曲分享；点击「歌曲」进入 `/songs` 且「歌词库」粉色高亮；控制台无 error。
+- 浏览器实测（登录页）：从 `/login` 连点「登录 / 注册」3 次，地址始终是干净的 `/login`；从首页点一次得到 `/login?redirect=/`，在登录页继续连点 3 次仍保持 `/login?redirect=/`，不再嵌套。
+- 浏览器实测（约 390px 宽）：抽屉为竖向菜单，一级 8 项 15px/`#111827`/透明底；展开「歌词库」后二级 14px/`#6b7280`、容器 `#fafafa` + 左侧 `2px #fbcfe8` 竖线、`padding-left` 40px（一级 20px）。
+- 认证库隧道已起（`ssh -N -L 15432:127.0.0.1:15432 -p 32929`，本机 `15432` LISTENING），函数服务 `GET /api/auth/get-session` 由 500 恢复为 `200 null`。
+- 间距实测：浏览器 `getBoundingClientRect` 量得 `.nav-search` 右边缘与右侧账号入口左边缘相差 **16px**（视口 1707px）；`max-width: 1024px` 断点以下搜索框与账号区一起隐藏，只留汉堡按钮。
+
+**未覆盖（原因 + 风险）**
+- 本地 `9101`（REST relay）与 `8001/9998` 隧道仍未起：走 PostgREST 的本地数据请求可能报 `ECONNREFUSED 127.0.0.1:9101`。本次未处理，与三条反馈无关；需要的话再单独拉。
+- 真实账号登录未自测：没有可用口令（浏览器记住的口令在用户本机），链路只验证到「认证库可达 + 会话接口 200」。
+- 生产未部署：本次只改前端组件与跳转逻辑，随下次部署生效。
+- **SSR 水合遗留**：本地起了运行时 SSR（`PORT=3100 node deploy/web.mjs`）验证，`/songs` 首屏 HTML 里已正确直出横向菜单（含 8 个一级项），交互正常；但控制台有一条 `Hydration completed but contains mismatches`。两种候选原因，本地都无法排除干净：
+  - SSR 输出中 Element 菜单的 `aria-haspopup` / `aria-expanded` 被渲染成 `ariahaspopup` / `ariaexpanded`（缺连字符，3 个下拉各一处；自己写的汉堡按钮 `aria-expanded` 正常），客户端是带连字符的写法 → 属性级差异会置 mismatch 标记。
+  - 本地没有 `127.0.0.1:8080`（内网 Nginx）与 `9101`（REST relay），SSR 期间 `useSSGData` 全部 `fetch failed`，服务端渲染的是空态，客户端再拉取填充，也可能产生文本/结构差异——这一条属本地环境缺陷，不是本次改动引入。
+  页面没有出现两份内容，菜单在 SSR 与水合后都正常。要坐实需开 `__VUE_PROD_HYDRATION_MISMATCH_DETAILS__` 诊断构建 + 打通本地数据链路。
+
+**文档**：`src/data/changelog.ts` + `CHANGELOG.md`（changelog:sync）。本轮无配置/端口/目录变更，`运维手册.md` 无需改动。
+
+**未部署、未提交。**
+
+### 2026-12-31 · 用户中心 / 管理后台外壳：侧栏固定 + 管理分组折叠 + 移动端抽屉
+
+**背景（站长反馈）**：账号页内容一长（点「账号安全」跳锚点）左侧 20 项菜单跟着页面滚；移动端菜单铺在正文上方还分行，正文被挤到很下面。要求照 GitHub / Cloudflare 设置页的成熟形态做，能用组件就别手写。
+
+**改动**（`src/layouts/AccountLayout.vue`）
+- 桌面：侧栏 `md:sticky md:top-[72px] md:self-start`，栅格保留 `md:items-start`（sticky 需要有可滑动行程）；内层 `max-h-[calc(100vh-88px)]` + 内部滚动，滚动条 4px。
+- 管理 17 项从平铺改为 `el-collapse` 分组折叠（概览 / 审核 / 内容 / 运营 / 系统），`adminOpenGroups` 默认展开当前页所属分组（`activeAdminGroup` 由 `ADMIN_PAGE_META[route.name].group` 推出），分组标题在当前组时变粉色；`el-collapse` 默认边框、48px 行高压到 32px。
+- 移动端：删除"顶部整块菜单 + 横滑账号项 + 折叠管理块"，改成一行按钮 `☰ {{ currentPageLabel }} ▾`，点开 `el-drawer`（`direction="ltr"`、`size="86%"`、无默认 padding），抽屉内是账号 3 项 + 管理 17 项按同套分组排列，`watch(route.fullPath)` 自动关闭；桌面隐藏按钮。
+- 数据仍全部来自既有唯一源（`accountTabs` 常量、`ADMIN_NAV_GROUPS`），未新增第二份菜单定义。
+
+**验证**
+- `npm run type-check`、`npm run build:client` 通过。
+- 未做浏览器实机验证：`/account/**`、`/admin/**` 都是登录态页面，本地没有可用口令，无法自证；sticky 与抽屉需站长在 17321 登录后确认。
+
+**风险**
+- 侧栏固定依赖 sticky 的滑动行程：若站长实测仍跟着页面滚，说明祖先链上有影响 sticky 的因素（如某处 `overflow` 或栅格拉伸），需运行时查实际 computed style 再定位，而不是继续改 class。
+
+**文档**：`src/data/changelog.ts` + `CHANGELOG.md`（changelog:sync）。`运维手册.md` 无配置变更，未改。
+
+**未部署、未提交。**
+
+### 2026-12-31（续）· 修正：桌面误显示移动菜单按钮、改双栏独立滚动外壳
+
+**站长实测反馈三条**
+1. 桌面端点上方菜单按钮弹出 86% 宽大抽屉 —— 移动端按钮本应隐藏却没隐藏。
+2. 桌面端侧栏仍会被"上拉"一次。
+3. 移动端点「账号安全」后整屏下滚，菜单按钮被滚出屏幕，得手动往上翻。
+
+**根因**
+1. scoped 样式 `.workspace-menu-btn { display: flex }` 编译成 `.workspace-menu-btn[data-v-x]`（权重 0,2,0），高于 Tailwind `.md\:hidden`（0,1,0，媒体查询不加权重）→ 桌面端按钮一直可见。
+2. 侧栏 sticky 本身有效，但它的自然位置在标题块下方（约 250px），点锚点整页滚动时会被拉到吸附点一次；只要"整页滚动 + 侧栏在标题下方"，这个位移就消不掉。
+3. 按钮当时在 `aside` 内：移动端 `aside` 高度只有按钮这一行，sticky 无滑动行程；且页面滚动会把它带出视口。
+
+**改动**
+- 移动端按钮移出栅格与 `aside`，置于标题下方，`sticky top-[56px] z-30 md:hidden`；桌面端隐藏改为 `@media (min-width: 768px) { .workspace-menu-btn { display: none } }`，不再依赖 Tailwind 的 `md:hidden` 去覆盖 scoped 权重。
+- 桌面端改为**双栏独立滚动**外壳（D 方案）：外层 `md:flex md:h-[calc(100vh-56px)] md:flex-col`，栅格 `md:min-h-0 md:flex-1`，`aside` 与 `section` 各 `md:overflow-y-auto`。页面本身不再可滚，侧栏因此恒定不动。
+- 由此带来的两处配套：① `DefaultLayout` 在 `/account``/admin` 路径下桌面端隐藏页脚（否则页脚把页面重新撑出滚动条，侧栏又会被带走；移动端仍是文档流，页脚保留）；② 内容列成为独立滚动容器后，Vue Router 的 `scrollBehavior` 只滚窗口，`#security` 锚点会失效 → 新增 `scrollHashInsideShell()`（`scrollTop` 计算 + smooth，异步组件未挂载时延时 150ms 重试；容器未溢出时交给浏览器默认行为）。
+- 侧栏 `max-h` 去掉（应由外层容器控制），吸附位置不再使用。
+
+**验证**
+- `npm run type-check`、`npm run build:client` 通过。
+- 仍未做登录态实机验证（无可用口令）：双栏滚动、锚点滚动、移动端吸顶按钮需站长在 17321 确认。
+
+**文档**：`changelog` 已改写为双栏独立滚动口径。
+
+**未部署、未提交。**
+
+### 2026-12-31（续二）· 账号安全拆成独立页面，彻底去掉页内锚点
+
+**站长判断（采纳）**：问题的本质不是"侧栏怎么吸"，而是「公开资料」和「账号安全」是同一页的两段——点账号安全必然整页滚动，怎么调都别扭；拆成两个页面就没有这个问题。
+
+**改动**
+- 路由：新增 `/account/security`（`account-security`），复用 `ProfileView.vue` 组件，靠 `isSecurityPage`（`route.name === 'account-security'`）决定渲染哪一块；旧书签 `/account/profile#security` 通过 `beforeEnter` 定向到新页面。`#security` 的 id 保留，旧锚点不会白跳。
+- `ProfileView.vue`：公开资料块加 `v-if="!isSecurityPage"`，安全块加 `v-else`，去掉 `scroll-mt-20`、`mt-6`；邀请激活提示文案由"下方「账号安全」"改为"「账号安全」页面"。
+- `AccountLayout.vue`：`accountTabs` 三项改为三个独立路由（不再带 `hash`）；`isTabActive` 只按路由名判断；删除上一轮为锚点写的 `contentScroller` / `scrollHashInsideShell`（双栏独立滚动后这两段已无用）；移动端菜单按钮文案改为「☰ 菜单 · 当前页名」，避免与页面里的「账号安全」大标题重复成两行同样的大字。
+- `VerifyShortLinkView.vue`：换绑邮箱验证成功后的 `nextPath` 由 `/account/profile#security` 改为 `/account/security`。
+
+**验证**
+- `npm run type-check`、`npm run build:client` 通过。
+- 登录态实机仍未验证（无可用口令）：需站长确认三个页面切换、旧书签跳转、移动端按钮吸顶。
+
+**文档**：`changelog` 改为"拆分 + 双栏独立滚动"口径。
+
+**未部署、未提交。**
+
+### 2026-12-31（续四）· 顶栏一级菜单箭头压字修正
+
+**现象**：带下拉的一级项（歌词库 / 投稿 / 公告 / 关于）箭头压在文字上。
+**根因**：Element Plus 的 `.el-sub-menu__icon-arrow` 是绝对定位（默认 `right: 20px`），而标题默认 `padding-right` 也是 20px 专门给箭头留位；我之前为压缩间距把 padding 统一改成 `0 10px`，箭头位置没跟着改，于是落进文字区。
+**改动**（`AppNavbar.vue`）：`.el-sub-menu__title` 设 `padding: 0 26px 0 10px`，`.el-sub-menu__icon-arrow` 设 `right: 8px`；无子项的普通菜单项不受影响。
+**验证**：构建通过；浏览器实测三项（歌词库 / 投稿 / 关于）文字右边缘与箭头左边缘间距均为 **+6px**，无重叠、无换行溢出。
+
+**未部署、未提交。**
+
+### 2026-12-31（续五）· 「歌曲分享」从歌词库下拉提到一级菜单
+
+**站长要求**：歌曲分享不属于歌词库的分支，单独作为一级入口。
+**改动**（`AppNavbar.vue` 的 `navGroups`）：`/music-shares` 从「歌词库」`children` 移除，改为一级项，位置在「歌词库」之后；下拉里只剩 歌曲 / 歌手 / 专辑。顶栏一级项由 8 项变 9 项：首页 / 歌词库 / 歌曲分享 / 贡献者 / 逼逼 / 投稿 / 赞助 / 关于 / 友链。
+**验证**：`type-check`、`build:client` 通过；浏览器实测一级项顺序正确、下拉内容正确，1707px 视口下 nav 容器 `scrollWidth === clientWidth`（无溢出），「友链」右边缘与搜索框左边缘相距约 95px。
+**未覆盖**：1025–1200px 窄桌面宽度无法在自动化浏览器里改视口实测（`window.resizeTo` 不生效），按断点与 flex 规则推断不会溢出，但未取得实测值；若站长在该区间看到菜单被裁，可给 `el-menu` 开 `:ellipsis="true"` 让它自动收进「…」。
+
+**未部署、未提交。**
+
+### 2026-12-31（续三）· 我的投稿改版 + 投稿入口进侧栏 + 去掉说明文字
+
+**站长反馈**：「我的投稿」丑爆了；「歌词投稿 / 歌曲分享」应提到用户中心同级；页面那些描述文字应该去掉——功能靠界面自解释，不靠写说明。
+
+**改动**
+- `MySubmissionsView.vue`：删掉页内 `h1`、`scopeIntro` 长段说明、「继续投稿」按钮；内容切换（歌词/分享）+ 状态筛选 + 搜索合并成一行工具条（`scopeIntro` computed 一并删除，避免留下死代码）；卡片从 `p-5` 收到 `p-4`，标题提到最前（15px medium）、三个徽标跟在后面，元信息由四行压成一行（歌手 · 语言 · 时间 · 审核时间），状态标签仍在右侧；七个描边按钮改为轻量文字按钮（`rounded-md px-2.5 py-1` + hover 底色），主次只靠颜色。
+- `AccountLayout.vue`：新增 `submitEntries`（歌词投稿 `/submit`、歌曲分享投稿 `/music-share/submit`），与账号三项同级渲染（桌面在账号项下方加分隔线，抽屉里同样位置）；`pageTitle` 改为"当前栏目名"（我的投稿 / 公开资料 / 账号安全 / 管理页标题），删除 `pageIntro` 及其 `<p>`——外壳不再输出说明文字。
+- 顺带修 Tailwind 4 写法：搜索框 `sm:!w-56` → `sm:w-56!`（v4 的 important 是后缀，前缀不生效）。
+
+**验证**
+- `npm run type-check`、`npm run build:client` 通过；`npm run changelog:sync` 成功（191 条）。
+- 登录态实机未验证（无可用口令）：需站长确认工具条布局、卡片信息密度、侧栏投稿入口。
+
+**未部署、未提交。**
+
+### 2026-12-31 · 顶栏菜单收敛为 8 组、搜索改弹层入口、修复注册人机验证缺键
+
+**目标（站长口径）**：顶栏 15 个入口太挤，收敛为 首页/歌词库/贡献者/公告(逼逼)/投稿/赞助/关于/友链；API 移页脚；搜索改成 GitHub 那种一个框、点一下才弹出；同时修「人机验证未配置，暂时无法注册」。
+
+**改动**
+- `src/components/layout/AppNavbar.vue`：`navItems`（15 项平铺）改为 `navGroups`（8 组）。歌词库▾ = 歌曲 `/songs`、歌手 `/artists`、专辑 `/albums`、歌曲分享 `/music-shares`（下拉用内容级叫法，避免「歌词库→歌词库」自我重复）；投稿▾ = 歌词投稿 `/submit`、歌曲分享投稿 `/music-share/submit`；关于▾ = 关于本站 `/about`、更新日志 `/changelog`、数据结构 `/schema`；首页、贡献者、逼逼、赞助、友链为单链。下拉面板用纯 CSS `:hover` / `:focus-within` 展开（SSR 首帧两端结构一致，不引入 JS 状态），并在触发器下方留 10px 透明桥避免鼠标移动时断开。
+- 搜索入口：删掉原来的「搜索」文字链，改为顶栏右侧窄搜索框（放大镜 + 「搜索」+ `Ctrl K` 提示），点击调用 `ui.openSearch()` 打开既有 `SearchOverlay`（弹层内容、分类 tab、Ctrl/⌘K 快捷键均未变，属复用而非重写）。
+- API 入口（`https://api.lrcshare.com/docs/`）从顶栏移除；页脚本来就有该链接，无需新增。
+- 移动端抽屉同步改为分组折叠：顶部搜索框，`首页/贡献者/逼逼/赞助/友链` 为单链，`歌词库/投稿/关于` 可展开（同一时间只开一组，关闭抽屉时收回折叠态）。
+- `deploy/server/ops/make-build-env.sh`：补写 `VITE_TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}`（来源 `/etc/lrcshare/app-preview.env` 的 `TURNSTILE_SITE_KEY`，用 `:-` 兜底保证键缺失时构建不因 `set -u` 中断）。
+- 本地 `.env.local`（git 忽略）补 `VITE_TURNSTILE_SITE_KEY`；本地函数 env（`%TEMP%\lrcshare-local-api.env`）补 `TURNSTILE_SECRET_KEY`。
+
+**根因（为什么注册被卡死）**
+1. 前端 site key 是构建时内联：`RegisterView.vue` 用 `import.meta.env.VITE_TURNSTILE_SITE_KEY`，为空即进「人机验证未配置」分支。线上 `/opt/lrcshare/app/src/.env.local` 实测只有 6 个 `VITE_` 键，**没有** `VITE_TURNSTILE_SITE_KEY` → 产物里是空串。
+2. 后端 `/etc/lrcshare/api.env` 实测 21 个键，**没有** `TURNSTILE_SECRET_KEY`，而 `_lib/auth.mjs` 的 `captcha()` 读的正是它 → 即使前端补上 site key，服务端也会 fail-closed 拒掉注册。
+
+**验证**
+- `npm run type-check`、`npm run build:client` 通过；产物 `dist/client/assets/RegisterView-*.js` 中已内联 site key（`grep 0x4AAAAAAG9YQKbz19dKmoL7` 命中）。
+- 浏览器实测（本地 17321，桌面）：顶栏仅 8 个一级入口，无「艺术家库/专辑库/更新日志/数据结构/API」独立项；悬停「歌词库」出现 歌曲/歌手/专辑/歌曲分享；点击右侧搜索框弹出搜索面板（输入框 + Ctrl K）。
+- 浏览器实测（窄屏）：汉堡抽屉顶部为搜索框，8 组齐全，展开「歌词库」出现 歌曲/歌手/专辑/歌曲分享。
+- 注册页 `/register`：Turnstile 控件正常渲染并显示「成功！」，无「人机验证未配置」红字 → 前端缺键已修复。
+
+**未覆盖（原因 + 风险）**
+- 本地注册全链路（提交表单 → 服务端校验 captcha → 落库）**未能跑通**：本机 `15432`（认证库隧道）/ `8001` / `9998` / `9101` 全部未监听，函数服务日志为 `connect ECONNREFUSED 127.0.0.1:15432`，属隧道未起而非代码问题。风险：服务端 `TURNSTILE_SECRET_KEY` 是否被 Better Auth 正确读取，只能等生产补键后验证。
+- 生产未改：`/etc/lrcshare/api.env` 仍未加 `TURNSTILE_SECRET_KEY`、`/etc/lrcshare/app-preview.env` 仍未加 `TURNSTILE_SITE_KEY`、服务器那份 `make-build-env.sh` 仍是旧版。**在完成这三步并重建前端 + 重启 `lrcshare-api` 之前，线上注册仍会被卡住。**
+
+**文档**：`运维手册.md` 4.2（构建写入键 + 缺键症状）、6.1（`TURNSTILE_SECRET_KEY`）、6.2（`app-preview.env` 增 `TURNSTILE_SITE_KEY`）、6.3（`VITE_TURNSTILE_SITE_KEY`）；`src/data/changelog.ts` + `CHANGELOG.md`（changelog:sync）。
+
+**未部署、未提交。**

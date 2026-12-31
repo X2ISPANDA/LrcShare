@@ -1,5 +1,5 @@
 <template>
-  <div class="max-w-3xl">
+  <div>
     <el-alert
       v-if="inviteJustActivated"
       type="success"
@@ -7,94 +7,147 @@
       closable
       class="mb-5"
       title="贡献者账号已激活，当前已自动登录"
-      description="邀请链接为一次性链接，激活后已失效。请完善公开资料，也可以在下方「账号安全」中修改密码。"
+      description="邀请链接为一次性链接，激活后已失效。请完善公开资料，也可以在「账号安全」页面中修改密码。"
       @close="inviteJustActivated = false"
     />
-    <div class="bg-white rounded-xl p-5 sm:p-6 shadow-sm">
-      <h2 class="text-lg font-semibold mb-1">公开资料</h2>
-      <p class="text-sm text-gray-500 mb-6">昵称和头像用于歌曲署名、评论与作者页。QQ 头像由 QQ 提供，不上传图片到图床。</p>
-
-      <div class="flex items-center gap-4 mb-6">
-        <CommentAvatar :name="form.name" :image="avatarPreview" />
-        <div class="text-sm text-gray-500">
-          <div>{{ form.qq_number ? '优先使用 QQ 头像' : '未填写 QQ 号时显示昵称首字头像' }}</div>
-          <div class="text-xs text-gray-400 mt-1">QQ 邮箱为数字邮箱时可自动识别；Foxmail 别名需手动填写 QQ 号。</div>
-        </div>
+    <div v-if="!isSecurityPage" class="bg-white rounded-xl shadow-sm">
+      <div class="border-b border-gray-100 px-5 py-5 sm:px-6">
+        <h2 class="text-lg font-semibold">公开资料</h2>
+        <p class="mt-1 text-sm text-gray-500">昵称和头像用于歌曲署名、评论与作者页。QQ 头像由 QQ 提供，不上传图片到图床。</p>
       </div>
 
       <el-form label-position="top" :disabled="loading || saving">
-        <el-form-item label="昵称" required>
-          <el-input v-model="form.name" maxlength="20" show-word-limit @blur="validateProfileName" @input="nameError = ''" />
-          <p class="text-xs text-gray-400 mt-1 mb-0">{{ NICKNAME_HINT }}</p>
-          <p v-if="nameError" class="text-xs text-red-600 mt-1 mb-0">{{ nameError }}</p>
-        </el-form-item>
-        <el-form-item label="QQ 号（选填）">
-          <el-input v-model="form.qq_number" maxlength="12" placeholder="5–12 位数字；留空使用默认头像" inputmode="numeric" />
-        </el-form-item>
-        <el-form-item label="个人简介">
-          <el-input v-model="form.bio" type="textarea" :rows="4" maxlength="5000" show-word-limit placeholder="想写什么都可以：兴趣爱好、喜欢的音乐、参与过的歌词作品，或随便介绍一下自己" />
-          <el-checkbox v-model="form.public_bio" class="mt-2">在公开作者页显示简介</el-checkbox>
-        </el-form-item>
+        <div class="divide-y divide-gray-100">
+          <div class="settings-row">
+            <div>
+              <p class="settings-title">头像</p>
+              <p class="settings-hint">QQ 邮箱为数字邮箱时可自动识别；Foxmail 别名需手动填写 QQ 号。</p>
+            </div>
+            <div class="flex items-center gap-4">
+              <CommentAvatar :name="form.name" :image="avatarPreview" />
+              <span class="text-sm text-gray-500">
+                {{ form.qq_number ? '优先使用 QQ 头像' : '未填写 QQ 号时显示昵称首字头像' }}
+              </span>
+            </div>
+          </div>
 
-        <div class="mb-1">
-          <span class="text-sm font-medium text-gray-700">联系方式</span>
-          <p class="text-xs text-gray-400 mt-1 mb-0">全部选填，直接填写即可；GitHub、B站、博客等主页类需填完整 https:// 链接，QQ、微信、电话等可填号码或文本。</p>
-        </div>
-        <div class="contact-grid">
-          <el-form-item v-for="type in CONTACT_TYPES" :key="type" :label="contactLabel(type)">
-            <el-input v-model="contactValues[type]" :placeholder="contactPlaceholder(type)" maxlength="500" clearable />
-          </el-form-item>
-        </div>
-        <el-checkbox v-model="form.public_contact" class="profile-checkbox">在公开作者页显示联系方式（不勾选则仅自己和管理员可见）</el-checkbox>
-        <div class="mt-4 pt-4 border-t border-gray-100">
-          <el-checkbox v-model="form.notify_comment_reply">有人回复我的评论时发送邮件通知</el-checkbox>
-        </div>
+          <div class="settings-row">
+            <div>
+              <p class="settings-title">昵称 <span class="text-pink-600">*</span></p>
+              <p class="settings-hint">{{ NICKNAME_HINT }}</p>
+            </div>
+            <div>
+              <el-input v-model="form.name" maxlength="20" show-word-limit class="settings-input" @blur="validateProfileName" @input="nameError = ''" />
+              <p v-if="nameError" class="mt-1 text-xs text-red-600">{{ nameError }}</p>
+            </div>
+          </div>
 
-        <div class="flex justify-end gap-3 mt-7">
-          <el-button @click="load">重置</el-button>
-          <el-button type="primary" :loading="saving" @click="save">保存资料</el-button>
+          <div class="settings-row">
+            <div>
+              <p class="settings-title">QQ 号</p>
+              <p class="settings-hint">选填，填写后优先使用 QQ 头像。</p>
+            </div>
+            <div>
+              <el-input v-model="form.qq_number" maxlength="12" placeholder="5–12 位数字；留空使用默认头像" inputmode="numeric" class="settings-input" />
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <p class="settings-title">个人简介</p>
+              <p class="settings-hint">最多 5000 字，可自行决定是否在公开作者页展示。</p>
+            </div>
+            <div>
+              <el-input v-model="form.bio" type="textarea" :rows="4" maxlength="5000" show-word-limit placeholder="想写什么都可以：兴趣爱好、喜欢的音乐、参与过的歌词作品，或随便介绍一下自己" class="settings-textarea" />
+              <el-checkbox v-model="form.public_bio" class="profile-checkbox mt-2">在公开作者页显示简介</el-checkbox>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <p class="settings-title">联系方式</p>
+              <p class="settings-hint">全部选填，直接填写即可；GitHub、B站、博客等主页类需填完整 https:// 链接，QQ、微信、电话等可填号码或文本。</p>
+            </div>
+            <div>
+              <div class="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+                <div v-for="type in CONTACT_TYPES" :key="type">
+                  <p class="mb-1 text-xs text-gray-500">{{ contactLabel(type) }}</p>
+                  <el-input v-model="contactValues[type]" :placeholder="contactPlaceholder(type)" maxlength="500" clearable />
+                </div>
+              </div>
+              <el-checkbox v-model="form.public_contact" class="profile-checkbox mt-3">在公开作者页显示联系方式（不勾选则仅自己和管理员可见）</el-checkbox>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <p class="settings-title">通知</p>
+              <p class="settings-hint">只发送与你自己的内容相关的提醒。</p>
+            </div>
+            <div>
+              <el-checkbox v-model="form.notify_comment_reply" class="profile-checkbox">有人回复我的评论时发送邮件通知</el-checkbox>
+            </div>
+          </div>
+
+          <div class="flex justify-end gap-3 px-5 py-4 sm:px-6">
+            <el-button @click="load">重置</el-button>
+            <el-button type="primary" :loading="saving" @click="save">保存资料</el-button>
+          </div>
         </div>
       </el-form>
     </div>
 
-    <div id="security" class="scroll-mt-20 bg-white rounded-xl p-5 sm:p-6 shadow-sm mt-6">
-      <h2 class="text-lg font-semibold mb-1">账号安全</h2>
-      <p class="text-sm text-gray-500 mb-6">登录邮箱与密码用于账号登录和投稿身份校验。更换登录邮箱需向新邮箱发送确认链接；也可以在下方自愿开启两步验证（2FA）。</p>
+    <!-- 账号安全已拆成独立页面（/account/security）：不再用 #security 锚点，
+         点菜单就是一次普通路由跳转，不需要整页滚动，也不会有滚动错位 -->
+    <div v-else id="security" class="bg-white rounded-xl shadow-sm">
+      <div class="border-b border-gray-100 px-5 py-5 sm:px-6">
+        <h2 class="text-lg font-semibold">账号安全</h2>
+        <p class="mt-1 text-sm text-gray-500">登录邮箱与密码用于账号登录和投稿身份校验。更换登录邮箱需向新邮箱发送确认链接；也可以在下方自愿开启两步验证（2FA）。</p>
+      </div>
 
       <el-form label-position="top" :disabled="passwordSaving" @submit.prevent="submitPassword">
-        <el-form-item label="登录邮箱">
-          <el-input :model-value="accountEmail" readonly placeholder="资料加载中…">
-            <template #append>
-              <span :class="accountEmailVerified ? 'text-green-600' : 'text-amber-600'">
-                {{ accountEmailVerified ? '已验证' : '未验证' }}
-              </span>
-            </template>
-          </el-input>
-        </el-form-item>
-        <div v-if="accountEmailVerified" class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 -mt-2 mb-5">
-          <span class="text-xs text-gray-400">换绑确认邮件将发送至新邮箱，点击链接后生效；换绑后当前登录状态不受影响。</span>
-          <el-button type="primary" plain :disabled="passwordSaving" @click="openEmailDialog">换绑邮箱</el-button>
-        </div>
-        <el-form-item label="当前密码" required>
-          <el-input v-model="passwordForm.currentPassword" type="password" show-password maxlength="128" autocomplete="current-password" placeholder="请输入当前正在使用的密码" />
-        </el-form-item>
-        <el-form-item label="新密码" required>
-          <el-input v-model="passwordForm.newPassword" type="password" show-password maxlength="128" autocomplete="new-password" placeholder="至少 8 位，需含字母和数字，最长 128 位" />
-        </el-form-item>
-        <el-form-item label="确认新密码" required>
-          <el-input v-model="passwordForm.confirmPassword" type="password" show-password maxlength="128" autocomplete="new-password" placeholder="再次输入新密码" @keyup.enter="submitPassword" />
-        </el-form-item>
-        <el-form-item>
-          <el-checkbox v-model="passwordForm.revokeOtherSessions" class="profile-checkbox">修改后退出其他设备上的登录状态（当前设备保持登录）</el-checkbox>
-        </el-form-item>
-        <el-alert v-if="passwordError" :title="passwordError" type="error" show-icon :closable="false" class="mb-4" />
-        <div class="flex justify-end gap-3">
-          <el-button :disabled="passwordSaving" @click="resetPasswordForm">清空</el-button>
-          <el-button type="primary" :loading="passwordSaving" @click="submitPassword">确认修改</el-button>
+        <div class="divide-y divide-gray-100">
+          <div class="settings-row">
+            <div>
+              <p class="settings-title">登录邮箱</p>
+              <p class="settings-hint">换绑确认邮件将发送至新邮箱，点击链接后生效；换绑后当前登录状态不受影响。</p>
+            </div>
+            <div>
+              <div class="flex flex-wrap items-center gap-2">
+                <el-input :model-value="accountEmail" readonly placeholder="资料加载中…" class="settings-input" />
+                <el-tag :type="accountEmailVerified ? 'success' : 'warning'" size="small" effect="plain">
+                  {{ accountEmailVerified ? '已验证' : '未验证' }}
+                </el-tag>
+                <el-button v-if="accountEmailVerified" type="primary" plain size="small" :disabled="passwordSaving" @click="openEmailDialog">
+                  换绑邮箱
+                </el-button>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-row">
+            <div>
+              <p class="settings-title">修改密码</p>
+              <p class="settings-hint">至少 8 位，需含字母和数字，最长 128 位。</p>
+            </div>
+            <div class="space-y-3">
+              <el-input v-model="passwordForm.currentPassword" type="password" show-password maxlength="128" autocomplete="current-password" placeholder="当前密码" class="settings-input" />
+              <el-input v-model="passwordForm.newPassword" type="password" show-password maxlength="128" autocomplete="new-password" placeholder="新密码（至少 8 位，需含字母和数字）" class="settings-input" />
+              <el-input v-model="passwordForm.confirmPassword" type="password" show-password maxlength="128" autocomplete="new-password" placeholder="确认新密码" class="settings-input" @keyup.enter="submitPassword" />
+              <el-checkbox v-model="passwordForm.revokeOtherSessions" class="profile-checkbox">修改后退出其他设备上的登录状态（当前设备保持登录）</el-checkbox>
+              <el-alert v-if="passwordError" :title="passwordError" type="error" show-icon :closable="false" />
+              <div class="flex justify-end gap-3">
+                <el-button :disabled="passwordSaving" @click="resetPasswordForm">清空</el-button>
+                <el-button type="primary" :loading="passwordSaving" @click="submitPassword">确认修改</el-button>
+              </div>
+            </div>
+          </div>
         </div>
       </el-form>
 
-      <TwoFactorSection :enabled="twoFactorEnabled" @enabled-change="onTwoFactorEnabledChange" />
+      <div class="px-5 pb-5 sm:px-6">
+        <TwoFactorSection :enabled="twoFactorEnabled" @enabled-change="onTwoFactorEnabledChange" />
+      </div>
     </div>
 
     <el-dialog
@@ -175,6 +228,8 @@ interface ProfileResponse {
 
 const route = useRoute()
 const router = useRouter()
+/** 同一个组件承载「公开资料」与「账号安全」两个独立路由，按路由决定渲染哪一块 */
+const isSecurityPage = computed(() => route.name === 'account-security')
 const { user, updateUser, refresh } = useUserAuth()
 const twoFactorEnabled = computed(() => !!user.value?.twoFactorEnabled)
 const loading = ref(false)
@@ -447,20 +502,41 @@ onMounted(load)
   overflow-wrap: anywhere;
 }
 
-/* 固定全量联系方式：宽屏两列，窄屏单列，避免 13 个字段把页面拉得过长。 */
-.contact-grid {
+/* 设置项行：桌面为「左标题+说明 / 右控件」两列，窄屏自动堆叠（参考 GitHub / Cloudflare 账号设置） */
+.settings-row {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 16px;
+  gap: 6px;
+  padding: 20px;
 }
 
-.contact-grid :deep(.el-form-item) {
-  margin-bottom: 12px;
-}
-
-@media (max-width: 640px) {
-  .contact-grid {
-    grid-template-columns: minmax(0, 1fr);
+@media (min-width: 768px) {
+  .settings-row {
+    grid-template-columns: 240px minmax(0, 1fr);
+    column-gap: 32px;
+    padding: 20px 24px;
   }
+}
+
+.settings-title {
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  color: #1f2937;
+}
+
+.settings-hint {
+  margin-top: 2px;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: #9ca3af;
+}
+
+/* 表单控件限宽：短字段不随容器拉长 */
+.settings-input {
+  max-width: 420px;
+}
+
+.settings-textarea {
+  max-width: 520px;
 }
 </style>

@@ -300,7 +300,7 @@ function requireAccount(): { id: string; name: string; email: string } | null {
   const u = user.value
   if (!u || !(u.name || '').trim()) {
     ElMessage.warning('登录状态已失效，请重新登录后再投稿')
-    router.push(loginHref('/account/music-share/submit'))
+    router.push(loginHref('/music-share/submit'))
     return null
   }
   return { id: u.id, name: u.name.trim(), email: u.email }

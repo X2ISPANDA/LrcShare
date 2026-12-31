@@ -335,7 +335,7 @@ function requireAccount(): { id: string; name: string; email: string } | null {
   const u = user.value
   if (!u || !(u.name || '').trim()) {
     ElMessage.warning('登录状态已失效，请重新登录后再投稿')
-    router.push(loginHref('/account/submit'))
+    router.push(loginHref('/submit'))
     return null
   }
   return { id: u.id, name: u.name.trim(), email: u.email }
@@ -460,7 +460,7 @@ const submitting = ref(false)
 /** 投稿模式：新歌曲 / 为已有歌曲补充版本（VersionSubmitPanel 独立处理表单与提交） */
 const submitMode = ref<'song' | 'version'>('song')
 
-// ============ 编辑既有投稿（/account/submit?edit=<投稿 id>） ============
+// ============ 编辑既有投稿（/submit?edit=<投稿 id>） ============
 // 待审核 / 被拒绝的投稿与修改申请复用本页整包表单修改：字段白名单与校验与投稿同源（服务端 edit-draft），
 // 被拒绝的保存后回到待审核队列。编辑 song_version 类投稿时由 VersionSubmitPanel 接管。
 // 已发布内容的修改走用户中心弹框（ModifyPublishedDialog），不再进本页。

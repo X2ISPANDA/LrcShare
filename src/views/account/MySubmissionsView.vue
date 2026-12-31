@@ -1,34 +1,32 @@
 <template>
-  <div class="max-w-5xl mx-auto my-submissions">
-    <div class="flex items-center justify-between gap-4 mb-6">
-      <div>
-        <h1 class="text-2xl font-bold">我的投稿</h1>
-        <p class="text-sm text-gray-500 mt-1">{{ scopeIntro }}</p>
+  <div class="my-submissions">
+    <!-- 工具条：内容切换 / 状态筛选 / 搜索 同排。页面标题由外壳承担、投稿入口在侧栏，
+         这里不再堆标题、说明与「继续投稿」按钮（说明文字对操作没有帮助，只会把列表往下推）。 -->
+    <div class="mb-4 flex flex-wrap items-center gap-2">
+      <div class="inline-flex rounded-lg bg-white p-1 shadow-sm">
+        <button
+          v-for="item in scopes"
+          :key="item.value"
+          class="rounded-md px-3 py-1.5 text-sm transition-colors"
+          :class="scope === item.value ? 'bg-pink-600 text-white' : 'text-gray-600 hover:text-pink-600'"
+          @click="changeScope(item.value)"
+        >
+          {{ item.label }}
+        </button>
       </div>
-      <RouterLink to="/account/submit" class="px-4 py-2 rounded-lg bg-pink-600 text-white text-sm whitespace-nowrap">继续投稿</RouterLink>
-    </div>
-
-    <!-- 内容页签：歌词投稿 / 歌曲分享（两类数据源、两套动作，不再混在一个列表） -->
-    <div class="flex gap-2 mb-3 text-sm">
-      <button
-        v-for="item in scopes"
-        :key="item.value"
-        class="px-4 py-1.5 rounded-full"
-        :class="scope === item.value ? 'bg-pink-600 text-white' : 'bg-white text-gray-600'"
-        @click="changeScope(item.value)"
-      >
-        {{ item.label }}
-      </button>
-    </div>
-
-    <div class="flex gap-2 mb-5 text-sm flex-wrap">
-      <button v-for="tab in tabs" :key="tab.value" class="px-3 py-1.5 rounded-full" :class="status === tab.value ? 'bg-pink-600 text-white' : 'bg-white text-gray-600'" @click="changeStatus(tab.value)">
-        {{ tab.label }}<span v-if="tabCount(tab) !== null" class="ml-1 opacity-80">{{ tabCount(tab) }}</span>
-      </button>
-    </div>
-
-    <div class="mb-4">
-      <el-input v-model="keyword" placeholder="搜索标题" clearable class="w-full sm:!w-64" :prefix-icon="Search" />
+      <span class="mx-1 hidden h-5 w-px bg-gray-200 sm:block"></span>
+      <div class="flex flex-wrap items-center gap-1 text-sm">
+        <button
+          v-for="tab in tabs"
+          :key="tab.value"
+          class="rounded-full px-3 py-1.5 transition-colors"
+          :class="status === tab.value ? 'bg-pink-50 font-medium text-pink-600 ring-1 ring-pink-200' : 'text-gray-500 hover:bg-white'"
+          @click="changeStatus(tab.value)"
+        >
+          {{ tab.label }}<span v-if="tabCount(tab) !== null" class="ml-1 text-xs opacity-70">{{ tabCount(tab) }}</span>
+        </button>
+      </div>
+      <el-input v-model="keyword" placeholder="搜索标题" clearable :prefix-icon="Search" class="ml-auto w-full sm:w-56!" />
     </div>
 
     <div v-if="partial" class="mb-4 rounded-lg bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800 flex items-center justify-between gap-3">
@@ -45,46 +43,51 @@
       当前筛选下还没有内容。
     </div>
 
-    <div v-else class="space-y-3">
-      <article v-for="item in items" :key="itemKey(item)" class="bg-white rounded-xl p-5 shadow-sm">
+    <div v-else class="space-y-2.5">
+      <article v-for="item in items" :key="itemKey(item)" class="bg-white rounded-xl p-4 shadow-sm">
         <div class="flex items-start justify-between gap-4">
           <div class="min-w-0">
-            <div class="flex items-center gap-2 flex-wrap">
-              <span class="text-xs px-2 py-0.5 rounded bg-gray-100 text-gray-600">{{ kindLabel(item) }}</span>
-              <span v-if="item.format" class="text-xs px-2 py-0.5 rounded bg-pink-50 text-pink-600">{{ formatLabel(item.format) }}</span>
-              <h2 class="font-medium truncate">{{ item.title }}</h2>
-              <span v-if="item.is_primary" class="text-xs px-2 py-0.5 rounded bg-blue-50 text-blue-600">主版本</span>
+            <!-- 标题先行，标签跟后：一行读完「是什么」，不再让三个徽标抢在标题前面打散视线 -->
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="truncate text-[15px] font-medium text-gray-800">{{ item.title }}</h2>
+              <span class="rounded bg-gray-100 px-2 py-0.5 text-xs text-gray-600">{{ kindLabel(item) }}</span>
+              <span v-if="item.format" class="rounded bg-pink-50 px-2 py-0.5 text-xs text-pink-600">{{ formatLabel(item.format) }}</span>
+              <span v-if="item.is_primary" class="rounded bg-blue-50 px-2 py-0.5 text-xs text-blue-600">主版本</span>
             </div>
-            <p v-if="item.artist" class="text-sm text-gray-500 mt-1">{{ item.artist }}</p>
-            <p v-if="langText(item)" class="text-xs text-gray-500 mt-1">语言：{{ langText(item) }}</p>
-            <p v-if="item.legacy && !item.version_id" class="text-xs text-gray-400 mt-1">
-              暂不支持自助修改或删除。
-            </p>
-            <p class="text-xs text-gray-400 mt-2">
-              <template v-if="item.deleted_at">{{ scope === 'share' ? '移入垃圾箱于' : '下线于' }} {{ formatTime(item.deleted_at) }}</template>
-              <template v-else>{{ item.status === 'approved' ? '发布于' : '提交于' }} {{ formatTime(item.created_at) }}</template>
-            </p>
-            <p v-if="item.reviewed_at && item.status !== 'pending' && item.status !== 'approved'" class="text-xs text-gray-400 mt-1">审核于 {{ formatTime(item.reviewed_at) }}</p>
+            <!-- 元信息压成一行（歌手 · 语言 · 时间），原来四行灰字把每张卡片撑得很高 -->
+            <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-gray-500">
+              <span v-if="item.artist">{{ item.artist }}</span>
+              <span v-if="langText(item)">语言：{{ langText(item) }}</span>
+              <span v-if="item.legacy && !item.version_id" class="text-gray-400">暂不支持自助修改或删除</span>
+              <span class="text-gray-400">
+                <template v-if="item.deleted_at">{{ scope === 'share' ? '移入垃圾箱于' : '下线于' }} {{ formatTime(item.deleted_at) }}</template>
+                <template v-else>{{ item.status === 'approved' ? '发布于' : '提交于' }} {{ formatTime(item.created_at) }}</template>
+              </span>
+              <span v-if="item.reviewed_at && item.status !== 'pending' && item.status !== 'approved'" class="text-gray-400">
+                审核于 {{ formatTime(item.reviewed_at) }}
+              </span>
+            </div>
           </div>
-          <span class="text-xs px-2.5 py-1 rounded-full whitespace-nowrap" :class="statusClass(item)">{{ statusLabel(item) }}</span>
+          <span class="whitespace-nowrap rounded-full px-2.5 py-1 text-xs" :class="statusClass(item)">{{ statusLabel(item) }}</span>
         </div>
         <div v-if="item.status === 'rejected' && item.reject_reason" class="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700 whitespace-pre-wrap break-words">
           拒绝原因：{{ item.reject_reason }}
         </div>
-        <div class="mt-3 flex flex-wrap gap-2 text-sm">
-          <button v-if="canEdit(item)" :disabled="busyKey === itemKey(item)" class="px-3 py-1.5 rounded-lg border border-pink-200 text-pink-600 disabled:opacity-50" @click="openEdit(item)">{{ item.status === 'rejected' ? '修改并重新提交' : '编辑' }}</button>
-          <button v-if="canRequestUpdate(item)" :disabled="busyKey === itemKey(item)" class="px-3 py-1.5 rounded-lg border border-pink-200 text-pink-600 disabled:opacity-50" @click="openModify(item)">修改</button>
+        <!-- 动作改成轻量文字按钮：一屏 7 个描边按钮太吵，主次只靠颜色区分 -->
+        <div class="mt-2.5 flex flex-wrap items-center gap-1 text-sm">
+          <button v-if="canEdit(item)" :disabled="busyKey === itemKey(item)" class="rounded-md px-2.5 py-1 text-pink-600 hover:bg-pink-50 disabled:opacity-40" @click="openEdit(item)">{{ item.status === 'rejected' ? '修改并重新提交' : '编辑' }}</button>
+          <button v-if="canRequestUpdate(item)" :disabled="busyKey === itemKey(item)" class="rounded-md px-2.5 py-1 text-pink-600 hover:bg-pink-50 disabled:opacity-40" @click="openModify(item)">修改</button>
           <!-- 该版本已有待审修改：入口禁用（审核完成或删除那条申请后才能再改），不让人填完才被 409 挡回 -->
           <button
             v-else-if="scope === 'lyric' && item.pending_update && !item.deleted_at"
             disabled
             title="该歌词版本已有待审核的修改申请，请在「待审核」页签编辑那条申请（或删除后重提）"
-            class="px-3 py-1.5 rounded-lg border border-gray-200 text-gray-400 cursor-not-allowed"
+            class="cursor-not-allowed rounded-md px-2.5 py-1 text-gray-400"
           >修改（审核中）</button>
-          <button v-if="canRequestDelete(item)" :disabled="busyKey === itemKey(item)" class="px-3 py-1.5 rounded-lg border border-red-200 text-red-600 disabled:opacity-50" @click="requestDelete(item)">{{ isWithdraw(item) ? '撤回' : '删除' }}</button>
-          <button v-if="item.deleted_at" :disabled="busyKey === itemKey(item)" class="px-3 py-1.5 rounded-lg border border-gray-200 text-gray-700 disabled:opacity-50" @click="restore(item)">恢复</button>
-          <button v-if="item.deleted_at" :disabled="busyKey === itemKey(item) || !canPurge(item)" class="px-3 py-1.5 rounded-lg border border-red-300 text-red-700 disabled:opacity-40" @click="purge(item)">彻底删除</button>
-          <button v-if="canDeleteShare(item)" :disabled="busyKey === itemKey(item)" class="px-3 py-1.5 rounded-lg border border-red-200 text-red-600 disabled:opacity-50" @click="trashShare(item)">移入垃圾箱</button>
+          <button v-if="canRequestDelete(item)" :disabled="busyKey === itemKey(item)" class="rounded-md px-2.5 py-1 text-red-600 hover:bg-red-50 disabled:opacity-40" @click="requestDelete(item)">{{ isWithdraw(item) ? '撤回' : '删除' }}</button>
+          <button v-if="item.deleted_at" :disabled="busyKey === itemKey(item)" class="rounded-md px-2.5 py-1 text-gray-700 hover:bg-gray-100 disabled:opacity-40" @click="restore(item)">恢复</button>
+          <button v-if="item.deleted_at" :disabled="busyKey === itemKey(item) || !canPurge(item)" class="rounded-md px-2.5 py-1 text-red-700 hover:bg-red-50 disabled:opacity-40" @click="purge(item)">彻底删除</button>
+          <button v-if="canDeleteShare(item)" :disabled="busyKey === itemKey(item)" class="rounded-md px-2.5 py-1 text-red-600 hover:bg-red-50 disabled:opacity-40" @click="trashShare(item)">移入垃圾箱</button>
         </div>
       </article>
     </div>
@@ -108,7 +111,7 @@
       <button :disabled="!hasMore || loading" class="px-4 py-2 bg-white rounded-lg disabled:opacity-50" @click="goPage(page + 1)">下一页</button>
     </div>
 
-    <!-- 编辑走独立页面（复用投稿页整包表单）：/account/submit?edit=<投稿 id> -->
+    <!-- 编辑走独立页面（复用投稿页整包表单）：/submit?edit=<投稿 id> -->
 
     <!-- 修改（已发布内容）：弹框内复用投稿同款字段（歌曲资料 + 该版本歌词），
          提交后覆盖线上内容；历史歌（无投稿记录）首次提交时服务端补建承载投稿行 -->
@@ -191,10 +194,6 @@ const scopes: { value: Scope; label: string }[] = [
   { value: 'lyric', label: '歌词投稿' },
   { value: 'share', label: '歌曲分享' },
 ]
-
-const scopeIntro = computed(() => (scope.value === 'lyric'
-  ? '这里管理你投稿的歌词：待审核 / 未通过的投稿可整包编辑（歌名、歌手、专辑、歌词等，改完重新进入审核）；已发布内容按每个歌词版本（LRC / TTML）单独列出，可点「修改」改歌曲资料与该版本歌词（提交后审核，通过即覆盖线上内容），也可分别删除、恢复或彻底删除。'
-  : '这里管理你分享的歌曲（网易云 / YouTube / SoundCloud）：分享不拆分版本，也不提供修改；移入垃圾箱后立即从前台移除，之后可随时恢复或彻底删除。'))
 
 const lyricTabs = [
   { value: '', label: '全部', countKey: 'total' },
@@ -344,7 +343,7 @@ function openEdit(item: MySubmission) {
     openPendingUpdate(item)
     return
   }
-  router.push({ path: '/account/submit', query: { edit: item.id } })
+  router.push({ path: '/submit', query: { edit: item.id } })
 }
 
 /** 编辑待审核 / 未通过的修改申请：与「修改已发布内容」同一个弹框，提交走 edit-draft 存回同一条申请 */

@@ -7,7 +7,7 @@ import { api } from '@/lib/api'
  * 歌曲分享全局浮动播放器状态（pinia）
  *
  * 挂载点：DefaultLayout（前台所有页面常驻），SPA 跳转不卸载，实现跨页保活；
- * /admin/** 使用独立 AdminLayout，不挂载播放器。
+ * 管理页（/admin/**）与用户中心共用外壳但按路径隐藏浮球，不遮挡表格操作区。
  *
  * 队列模型（2026-10 重构）：
  * - 队列元素 QueueItem = 分享行 + 专辑内曲目（单曲 track=null）；

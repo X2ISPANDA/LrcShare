@@ -10,6 +10,12 @@
 # 部署位置：/opt/lrcshare/ops/make-build-env.sh（需 root 读 /etc/lrcshare/app-preview.env）
 # 本文件是**唯一实现**的版本基线，服务器上那份由此同步；改这里必须同步到服务器。
 #
+# 2026-12-31：补写 VITE_TURNSTILE_SITE_KEY。此前漏写，前端产物里 site key 为空串，
+# 注册页直接命中 RegisterView 的「人机验证未配置，暂时无法注册」分支，注册被整体卡死。
+# 值来自 /etc/lrcshare/app-preview.env 的 TURNSTILE_SITE_KEY（site key 是公开值，会内联进产物）；
+# 用 ${TURNSTILE_SITE_KEY:-} 兜底，键不存在时构建照常进行，不会因 set -u 中断。
+# 服务端校验用的 TURNSTILE_SECRET_KEY 在 /etc/lrcshare/api.env，**不要**写进构建 env。
+#
 # 注意 VITE_API_BASE_URL ≠ VITE_MAIL_BASE：
 #   开放 API（/internal/usage、Key 管理）在 api.lrcshare.com 这一独立网关；
 #   函数站（/api/*）已收敛到主站同域。二者曾经共用一个 BASE，
@@ -48,6 +54,7 @@ VITE_SUPABASE_ANON_KEY=$PREVIEW_ANON_JWT
 VITE_API_BASE_URL=$API_BASE
 VITE_MAIL_BASE=$BASE
 VITE_IMAGE_BACKUP_URL=$BASE
+VITE_TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-}
 EOF
 
 # 仅 prod 模式写入：SSG 抓数据用内部地址，浏览器端仍用上面的正式域名

@@ -65,7 +65,7 @@ onMounted(async () => {
     if (result?.user?.email) {
       changeKind.value = 'email-change'
       changedEmail.value = String(result.user.email)
-      nextPath.value = '/account/profile#security'
+      nextPath.value = '/account/security'
     }
     await refresh()
     state.value = 'success'
