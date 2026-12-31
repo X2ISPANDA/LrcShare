@@ -1791,3 +1791,30 @@ E2E 清单结果：
 **文档**：`sql/59`（头部即文档）、`运维手册.md` 7.3、`src/data/changelog.ts` + `CHANGELOG.md`、本节。
 
 **未提交、未部署、未在生产执行 SQL。**
+
+---
+
+### 2026-12-31 · 灾备恢复权限基线（P0 级缺口，用户指定先修）
+
+**问题（实测确认）**
+- `db/export_schema.sql` 只导出扩展/序列/表/约束/索引/注释/函数/RLS/触发器，**完全不导 GRANT/REVOKE**。
+- `scripts/db-restore.mjs --schema` 的流程是 `DROP SCHEMA public CASCADE` → 重放 dump.schema → 结束；`运维手册` 7.3 的 `pg_restore` 还带 `--no-privileges`。
+- 后果：恢复后的库**没有 `USAGE ON SCHEMA public`**、表对 anon/authenticated/service_role 全无授权、函数回到 PostgreSQL 默认「PUBLIC 可执行」→ 站点「能连库但读不到数据」，且权限比故障前更宽（把 27/59 号收回的又放开）。
+
+**改动**
+- 新增 `db/grants.sql`：public schema 权限的**生产快照**（31 表 / 9 序列 / 86 个有显式 ACL 的函数，共 386 条 GRANT|REVOKE），只做授权、建对象与数据一律不碰，纯追加式可重复执行；头部写明背景、重新生成命令与校验 SQL。
+- 新增 `db/gen-grants.sql`：生成器（只读生产），输出即 `db/grants.sql` 主体。**踩坑记录**：生成器里不能用 `\pset`，它的确认信息（"Output format is unaligned."）会被重定向进输出文件变成非法 SQL——第一次就是这么错的，靠 Gate 7 验证抓出来；格式改由命令行 `-t -A` 控制。
+- `scripts/db-restore.mjs`：重放 schema 之后自动重放 `db/grants.sql`；文件缺失时**告警不静默**。
+- `运维手册` 7.3 第 6 步改为「重放权限基线」并给出自检 SQL 与重新生成命令；10.2 新增唯一实现行；`AGENTS.md` 坑速查新增一行；changelog + CHANGELOG。
+
+**验证（Gate 7，临时库 `lrcshare_grants_check`，不动生产数据）**
+1. 建临时库 → 从生产 `export_schema()` 导出 2835 行结构 → 按恢复流程重放（补 `auth.jwt/uid/role` 桩函数，真实 Supabase 库自带）。
+2. 重放前权限指纹 `846e7e06…` ≠ 生产 `662ebe40…` → **缺口复现**。
+3. 重放 `db/grants.sql` 后：与生产逐行对比 **465 = 465，双向零差异**。
+4. 临时库已删除。
+
+**新发现（未修，另立一项）**：`export_schema()` 生成的 `CREATE EXTENSION` 不带 `WITH SCHEMA`，而生产把 `pgcrypto` / `uuid-ossp` 装在 `extensions` schema。恢复后扩展函数会被装进 `public` 并对 PUBLIC 可执行（多出 138 条函数 × 角色权限）。不影响站点可用性，属恢复保真度缺陷；修法＝`format('CREATE EXTENSION IF NOT EXISTS %I WITH SCHEMA %I;', extname, extnamespace)`，需重新部署该函数并复核 dump。本次对比已显式排除扩展函数。
+
+**文档**：`db/grants.sql`（头部即文档）、`db/gen-grants.sql`、`运维手册` 7.3 + 10.2、`AGENTS.md` 坑速查、changelog。
+
+**未提交、未推送**（等用户指令）。

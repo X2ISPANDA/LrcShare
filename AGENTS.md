@@ -232,6 +232,7 @@ npm run build            # SSG 全量（会抓数据，慢）
 | 告警邮件发不出 | QQ SMTP 需 `AUTH=LOGIN` |
 | PowerShell 下 ssh 报 `-InputFormat` | 复杂命令写成脚本再 `scp` |
 | 改了容器 env（库名 / 密钥）后不生效 | 容器 env 在创建时固化，`docker restart` 改不了，必须 `docker rm` + 按 `docker inspect` 的**实际**参数重建；`restore/phase3/compose.auth.yml` 已与在跑的 gotrue 漂移（`GOTRUE_SITE_URL` / `API_EXTERNAL_URL` 是 `https://lrcshare.com`，compose 里写的却是 `127.0.0.1`），重建一律以实际容器为准 |
+| 恢复库后站点「能连库但读不到数据」、接口全 500 | 恢复丢了权限：`db/export_schema.sql` 不导出 GRANT，`db-restore.mjs` 又是 `DROP SCHEMA public` 后重放。恢复完必须重放 `db/grants.sql`（JSON 链已自动执行；`pg_restore` 流程见运维手册 7.3）。新增表/函数后要重新生成该基线，否则新对象没授权 |
 | 贡献者页头像全是默认图 | 头像推导**存在两份实现**：RPC `get_public_contributor_profiles` / `get_public_contributors`（SQL，见 `sql/56`）与 `_lib/comments-store.mjs`（JS）。改一处必须同步另一处，否则贡献者页与评论区头像不一致；账号 `image` 常见是**空字符串**而非 NULL，统计「有头像」要用 `NULLIF(image,'')` 而非 `count(image)` |
 | 后台登录了但所有列表「共 0 条」、写入像成功却没落库 | 后台数据走了 `anon key + RLS` 而不是服务端代理。现在唯一入口是 `POST /api/admin/data`（`netlify/functions/admin-data.mjs`，service_role + is_owner）与浏览器客户端 `src/lib/adminDb.ts`；`supabaseAdmin` 已删除，禁止在后台页面直连数据库。报「后台不允许访问该表」= 新表没加进 `admin-data.mjs` 的 `TABLES` 白名单 |
 | SSH 连不上服务器 / GitHub 部署报 Connection closed | 端口是 **32929**（22 已关闭），`ssh -p 32929`、`scp -P 32929`；改端口必须同时在云服务商安全组放行，ufw 放行不等于外部可达（实测：ufw 已放行 32929 但服务商未放行时外部超时） |

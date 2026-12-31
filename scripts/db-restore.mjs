@@ -346,6 +346,20 @@ async function restoreToSupabase(dump, opts) {
 
     // 2. 执行 dump.schema（pg 支持单 query 里多条语句，用分号分隔）
     await client.query(dump.schema)
+
+    // 3. 重放权限基线：dump.schema 里没有任何 GRANT/REVOKE（db/export_schema.sql 不导出权限），
+    //    而上面刚 DROP SCHEMA public 过，所以重建出来的库没有 schema USAGE、表对
+    //    anon/authenticated/service_role 全无授权、函数回到 PUBLIC 可执行（等于把
+    //    27/59 号收回的权限又放开）。漏这一步的表现是「能连库但读不到数据」。
+    //    权限基线见 db/grants.sql 头部；新增表/函数后需重新生成。
+    const grantsFile = path.resolve('db/grants.sql')
+    if (fs.existsSync(grantsFile)) {
+      await client.query(fs.readFileSync(grantsFile, 'utf8'))
+      console.log('   ✅ 权限基线已重放（db/grants.sql）')
+    } else {
+      console.warn('   ⚠️  未找到 db/grants.sql：恢复后权限不会重建，需手工重放授权脚本（见运维手册 7.3）')
+    }
+
     await client.end()
     console.log('   ✅ schema 重建完成')
   }
