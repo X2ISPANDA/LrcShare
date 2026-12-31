@@ -1758,3 +1758,36 @@ E2E 清单结果：
 **文档**：`src/data/changelog.ts` + `CHANGELOG.md`（changelog:sync）；本节。
 
 **未提交、未部署。**
+
+---
+
+### 2026-12-31 · F3（P1）SECURITY DEFINER 歌词写函数对 authenticated 收口
+
+**来源**：全站审核 F3（交接说明 `.trae/交接说明-V4审核修复方案-2026-12-31.md`）。
+
+**背景**：27 号把 `save_lyric_lines` / `resolve_lyric_doubt` / `rebuild_song_lyric_lines` 的 EXECUTE 从 PUBLIC/anon 收回后仍 GRANT 给 `authenticated`（当时后台用浏览器内 Supabase 会话）。2026-12-31 后台改走服务端代理后，浏览器侧已无 authenticated 会话，授权无合法消费方；三个函数均 SECURITY DEFINER 且函数体无归属校验 → 任一 GoTrue 会话可绕过 RLS 覆写任意歌歌词。
+
+**生产实测（只读）**：`proacl = {postgres=X, authenticated=X, service_role=X}`；`has_function_privilege('authenticated')=true`；`auth.users` 仅 1 个账号（`app_metadata.role=admin`，有口令）；`/auth/v1/settings` 的 `disable_signup=true` → **潜在，非现行可利用**。
+
+**改动**
+- 新增 `sql/59-revoke-secdef-lyric-writers.sql`：对三个函数 `REVOKE EXECUTE … FROM PUBLIC, anon, authenticated`，保留 `service_role`；幂等、单事务、四段头部注释（含验证 SQL 与恢复说明）。
+- `运维手册.md` 7.3 新增「6）重放权限脚本（必做）」：说明 `pg_restore --no-privileges` 与 JSON 链都不保留 GRANT，恢复后须按 27 → 59 重放，并给出权限自检 SQL。
+- 未改 `sql/27`、`sql/30`（`sql/` 是追加式历史，不回头改写；用户明确要求）。
+
+**验证**
+- 在生产库事务内执行三条 REVOKE 并查询：`anon=f / authenticated=f / service_role=t`；`ROLLBACK` 后回到 `authenticated=t`，证明验证过程未改生产状态。
+- 前端调用方核查：`saveLyricLines` / `rebuildLyricLines` 仅 `SongFormDialog` 传入 `adminDb`，无匿名/登录路径调用；服务端 `submission-publish.mjs` 走 `supabaseRest`（service_role）不调这三个函数。
+
+**已在生产执行（2026-12-31，用户确认后）**
+- `cat sql/59-… | docker exec -i lrcshare-postgres psql -U postgres -d lrcshare_prod -v ON_ERROR_STOP=1` → `BEGIN / REVOKE ×3 / COMMIT`，无报错。
+- 执行后权限：三个函数 `anon=f / authenticated=f / service_role=t`；后台依赖的 `admin_search_songs`、`admin_search_songs_count`、`recompute_artist_types`、`get_active_api_key_hashes`、`get_banned_ips` 仍为 `service_role=t`。
+- 功能回归：`service_role` 调 `rebuild_song_lyric_lines`（不存在的歌曲 ID，空操作）→ **200** 返回 0（后台保存链未受影响）；`anon` 调 `save_lyric_lines` → **401 / 42501 permission denied**（收口生效）。
+- 数据面：`submissions 159 / songs 779 / lyric_versions 791`，与执行前一致。
+
+**未覆盖 / 待决策**
+- **恢复链既有缺口（比 F3 更大）**：`运维手册` 7.3 的恢复命令带 `--no-privileges`，恢复后表级 GRANT 也会一起丢（站点会「能连库但读不到数据」）。本次只补了「函数权限必须重放」的步骤与自检；表级授权脚本的完整重放清单需单独核实（待办，不在本项范围）。
+- 同类敞口未动（按用户决定）：`get_active_api_key_hashes`、`export_schema`、`is_admin` 等 SECDEF 函数仍对 authenticated 开放，另立一项评估。
+
+**文档**：`sql/59`（头部即文档）、`运维手册.md` 7.3、`src/data/changelog.ts` + `CHANGELOG.md`、本节。
+
+**未提交、未部署、未在生产执行 SQL。**
