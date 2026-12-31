@@ -74,12 +74,9 @@ export default <RouteRecordRaw[]>[
       { path: ':pathMatch(.*)*', name: 'not-found', component: () => import('@/views/NotFoundView.vue') },
     ],
   },
-  // ===== 管理后台（纯 SPA，不参与 SSG，构建时由 includedRoutes 排除） =====
-  {
-    path: '/admin/login',
-    name: 'admin-login',
-    component: () => import('@/views/admin/AdminLoginView.vue'),
-  },
+  // 后台登录页已与前台统一：保留旧 URL 做重定向，避免书签/文档里的地址 404。
+  // 登录逻辑两处本就是同一套 Better Auth，站长登录后由 is_owner 决定去向。
+  { path: '/admin/login', redirect: '/login?redirect=/admin' },
   {
     path: '/admin',
     component: () => import('@/layouts/AdminLayout.vue'),
@@ -112,17 +109,21 @@ export default <RouteRecordRaw[]>[
  */
 export function setupAdminGuard(router: Router) {
   router.beforeEach(async to => {
-    if (to.path.startsWith('/admin') && to.name !== 'admin-login') {
+    if (to.path.startsWith('/admin')) {
       // 2026-12-31 起后台与前台共用 Better Auth 账号：登录态由 useUserAuth 判定，
       // 管理员资格由 identity.auth_user.is_owner 决定（服务端 _lib/admin-guard.mjs 同口径），
       // 不再使用 Supabase GoTrue 会话。
       if (import.meta.env.SSR) return true
       const { useAdminAuth } = await import('@/composables/useAdminAuth')
-      const { ready, init, isOwner } = useAdminAuth()
+      const { user, ready, init, isOwner } = useAdminAuth()
       if (!ready.value) await init()
       // 首轮可能在登录态就绪前判定过一次，这里强制以服务端再确认一次，避免误拒已登录的站长
       if (!isOwner.value) await init(true)
-      if (!isOwner.value) return { name: 'admin-login', query: { redirect: to.fullPath } }
+      if (!isOwner.value) {
+        // 已登录的普通用户直接回用户中心：否则会在 /login?redirect=/admin 之间反复跳转
+        if (user.value) return { name: 'my-submissions' }
+        return { name: 'login', query: { redirect: to.fullPath } }
+      }
       return true
     }
 
