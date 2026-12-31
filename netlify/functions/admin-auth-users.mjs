@@ -6,23 +6,14 @@
 import { getAuthPool } from './_lib/auth-db.mjs'
 import { readJsonBody, json, userHandler } from './_lib/user-http.mjs'
 
-export async function assertSupabaseAdmin(request) {
-  const token = String(request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim()
-  const url = process.env.SUPABASE_URL
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
-  if (!token || !url || !key) return false
-  try {
-    const response = await fetch(`${url}/auth/v1/user`, {
-      headers: { apikey: key, Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(8000),
-    })
-    if (!response.ok) return false
-    const user = await response.json()
-    return user?.app_metadata?.role === 'admin' ? user : false
-  } catch {
-    return false
-  }
-}
+// 鉴权唯一实现见 _lib/admin-guard.mjs。
+// 沿用旧导出名：调用方（admin-accounts.mjs、admin-comments.mjs）拿到的是
+// GoTrue 用户对象或 null，与原本「user | false」的用法兼容（null 为 falsy）。
+// 注意必须 import 后再导出，不能写 `export { x } from`——那不会在本文件作用域
+// 建立绑定，下面 30 行的调用会直接 ReferenceError。
+import { getAdminUser } from './_lib/admin-guard.mjs'
+
+export const assertSupabaseAdmin = getAdminUser
 
 export default userHandler(async request => {
   if (request.method !== 'POST') return json({ success: false, error: 'Method not allowed' }, 405)

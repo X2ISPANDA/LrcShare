@@ -1410,3 +1410,36 @@ E2E 清单结果：
 **遗留建议（未执行）**
 - 在部署脚本末尾接入自动 purge（把 CF Token 放进服务器 env，如 `/etc/lrcshare/cf.env`，值不入库），避免每次改完靠手动清缓存。
 - Cloudflare Cache Rules 建议：`/assets/*` 长缓存 + immutable（文件名带 hash），HTML 走 no-store 或极短 TTL，从根上避免"新 HTML 配旧 JS"。
+
+### 2026-12-31 · 管理端鉴权收敛为唯一实现（合一登录第一步）
+
+**背景**：站长目前有两套身份——前台 Better Auth（`identity.auth_user`，51 个账号，`is_owner` 1 个）与后台 Supabase GoTrue（`auth.users`，仅 1 个账号 `xmy329@gmail.com`，`app_metadata.role=admin`）。两套邮箱还不同，无法按邮箱匹配。
+
+**本次只做第一步（不动登录方式）**
+- 新增唯一实现 `netlify/functions/_lib/admin-guard.mjs`：`getAdminUser(request)` 校验 Supabase JWT 并要求 `app_metadata.role === 'admin'`，`assertAdmin(request)` 为其布尔包装；缺配置/无 token/超时/异常一律 null（fail-closed，8s 超时）。
+- 替换 5 处复制：
+  - `mailer.mjs`、`admin-submission-publish.mjs`、`admin-cache-purge.mjs`、`image-backup.mjs`：删除各自那份**只验签名、不验角色**的宽松版；
+  - `admin-auth-users.mjs`：删除本地严格版，改为 `import { getAdminUser }` 后 `export const assertSupabaseAdmin = getAdminUser`（沿用旧导出名，`admin-accounts.mjs` / `admin-comments.mjs` 无需改动）。
+- 权限语义变化：后台从「任何持有本项目 JWT 的账号都能通过」收紧为「必须带管理员角色」。当前 GoTrue 关闭注册且仅 1 个 admin 账号，行为不变，但不再依赖"环境凑巧"。
+- 文档：`运维手册.md` 10.2 修正——原写的唯一实现 `_lib/admin-http.mjs` **从未存在过**，现已登记为 `_lib/admin-guard.mjs`。
+
+**踩到的坑（已验证并修复）**
+- 先写成 `export { getAdminUser as assertSupabaseAdmin } from './_lib/admin-guard.mjs'`，导致 `admin-auth-users.mjs` 内部调用报 `assertSupabaseAdmin is not defined`（`export ... from` 只转发导出，不建立本地绑定），接口返回 500。改为 `import` 后再 `export const`。
+
+**验证（本地 3101 临时服务，真实 HTTP）**
+| 路径 | 无 token | 无效 token |
+|---|---|---|
+| `/api/admin/auth-users` | 403 | 403（修复前 500） |
+| `/api/admin/accounts` | 403 | — |
+| `/api/admin/cache-purge` | 401 | 401 |
+| `/api/admin/submission-publish` | 401 | — |
+| `/api/image-backup` | 401 | 401 |
+
+**未覆盖**
+- **正向路径（有效管理员 JWT）未实测**：GoTrue 站长口令不在手上，无法真实登录取 token。等价性依据是 `admin-auth-users` 原本就在线上跑同一段严格逻辑（role 校验），本次只是把它抽出来复用。
+- 未在线上验证（需部署后才生效）。
+
+**下一步（第二步：合一登录）**
+- 后台登录页改用 Better Auth（`authClient`），登录后校验 `identity.auth_user.is_owner`；
+- `admin-guard.mjs` 增加一条分支：接受 Better Auth 会话（cookie）并查 `is_owner`，仍保留 Supabase JWT 作兜底；
+- 需先确认 better-auth 的 session 表结构与 cookie 名，以及 `src/router` 里后台路由守卫的现状。

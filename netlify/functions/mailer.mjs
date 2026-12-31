@@ -48,25 +48,9 @@ async function loadSmtp() {
   }
 }
 
-/**
- * 管理端会话校验：Authorization 必须携带 Supabase Auth 有效 JWT（调 /auth/v1/user 验证）。
- * 公开注册已关闭，能通过校验的仅管理员账号。notify 不走此校验。
- */
-async function assertAdmin(req) {
-  const token = String(req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim()
-  if (!token) return false
-  const url = process.env.SUPABASE_URL
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
-  if (!url || !key) return false
-  try {
-    const res = await fetch(`${url}/auth/v1/user`, {
-      headers: { apikey: key, Authorization: `Bearer ${token}` },
-    })
-    return res.ok
-  } catch {
-    return false
-  }
-}
+// 管理端鉴权统一到 _lib/admin-guard.mjs（唯一实现：Supabase JWT + app_metadata.role === 'admin'）。
+// notify 动作不走鉴权，仍由下方路由决定。
+import { assertAdmin } from './_lib/admin-guard.mjs'
 
 /** to 必须为单个合法邮箱：nodemailer 的 to 支持逗号/分号分隔群发，必须锁死单地址 */
 const isSingleEmail = v => /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(String(v || '').trim())
