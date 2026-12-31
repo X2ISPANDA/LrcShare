@@ -69,7 +69,7 @@
 
 - **双备份架构**：站内全部图片（专辑封面、艺人头像与背景图、单曲封面、贡献者头像、友链头像、文章封面、歌曲分享封面共 7 张表 8 个备份列）在保留原外链（B站图床等）的同时，自动备份一份到阿里云 OSS；站点 Logo / favicon、首页大图、赞赏码、隐藏歌词占位图等代码常量图同样纳入
 - **内容哈希寻址**：对象 key 为图片内容 SHA-256（`backup/{哈希前2位}/{哈希}.{ext}`），同一张图物理上只存一份（647 处引用去重为 615 个对象）；公共读桶，RAM 子账号仅授 `backup/` 目录读写，密钥只存服务端
-- **自动转存**：后台新增 / 修改图片保存时由阿里云 FC（国内节点）服务端抓图转存，URL 未变更且已有备份自动短路，转存失败不阻断保存并提示回填脚本（`scripts/backup-images.mjs`）补齐
+- **自动转存**：后台新增 / 修改图片保存时由自建服务器的 `POST /api/image-backup` 抓图转存（香港节点直连 B站图床实测约 0.8 秒），URL 未变更且已有备份自动短路，转存失败不阻断保存并提示回填脚本（`scripts/backup-images.mjs`）补齐
 - **一键切换图片源**：后台系统设置在「原外链 / OSS 备份」间切换：默认原外链（OSS 零流量费用），图床故障时一键切 OSS，前台经 Supabase 自定义 fetch 递归替换全部图链，缺备份自动回退原地址；客户端引导时校对库内最新值，构建快照过期则丢弃内嵌数据强制重拉，**切换实时生效、无需重新部署**，任意一次重新构建后自动恢复零额外请求
 - **前后台隔离**：灾备开关只作用于前台；后台管理界面始终显示、编辑原始外链
 
@@ -132,7 +132,7 @@ npm run docs:dev       # API 文档站（可选）
 - `VITE_MAIL_BASE`：Netlify 函数站基地址（邮件通知 + 音乐识别取链 + 账号/投稿/评论函数），生产指向 `https://mail.lrcshare.com`，留空则跳过邮件通知
 - `VITE_AUTH_BASE`：账号认证函数 Origin（Better Auth）；同域部署留空，跨子域指向 `https://mail.lrcshare.com`
 - `VITE_TURNSTILE_SITE_KEY`：注册人机验证 site key（缺失时构建提前报错）
-- `VITE_IMAGE_BACKUP_URL`：阿里云 FC 图片灾备转存服务地址（国内节点，避免 Netlify 美国节点抓 B站失败），留空则跳过自动转存
+- `VITE_IMAGE_BACKUP_URL`：图片灾备转存服务地址，生产指向主站自身（`https://lrcshare.com`，走同域 `/api/image-backup`），留空则跳过自动转存
 - OSS / SMTP / service_role 等服务端密钥仅配置在云端，不入库不下发
 
 ## 常用脚本
@@ -186,7 +186,7 @@ npm run docs:dev       # API 文档站（可选）
 - **云函数与开放 API**：同一台 VPS 上的 `lrcshare-api`（`deploy/server.mjs` 适配 `netlify/functions`，监听 `127.0.0.1:3000`），Nginx 反代主站 `/api/*` 与 `api.lrcshare.com`；开放 API 源码 `deploy/open-api.mjs`，进程内缓存 + 配额与用量入库
 - **API 文档站**：`npm run docs:build` 产出 `docs/.vitepress/dist`，由开放 API 网关的 `/docs/` 直接读本地静态
 - **数据库**：自建 Postgres（库名 `lrcshare_prod`）+ PostgREST + GoTrue，Docker 管理；账号库在 `identity` schema，凭据存于服务器 `/etc/lrcshare/*.env`
-- **图片灾备转存（阿里云 FC）**：源码 [cloud-fn/image-backup/](cloud-fn/image-backup/)，Node.js 18+ HTTP 触发器，需配置 `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` / `OSS_REGION` / `OSS_BUCKET` / `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`；FC 每月 100 万次调用免费
+- **图片灾备转存**：与主站同一进程的 `POST /api/image-backup`（[image-backup.mjs](netlify/functions/image-backup.mjs)，复用 `_lib/oss.mjs`），管理员 JWT 鉴权、匿名不可调用；需在服务器 `/etc/lrcshare/api.env` 配置 `OSS_REGION` / `OSS_BUCKET` / `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`（密钥只存服务端，不入仓库、不下发浏览器）；`cloud-fn/image-backup/` 为早期阿里云 FC 版本，已停用
 - **数据库变更**：迁移脚本存于 `sql/`，一律单事务、幂等（`IF NOT EXISTS` / `CREATE OR REPLACE` / 先 DROP 再建）；RPC 显式声明列清单、显式 REVOKE anon 执行权
 
 ## 目录结构
@@ -200,7 +200,7 @@ npm run docs:dev       # API 文档站（可选）
 │   └── guide/           # 快速开始 / Lyrico 集成教程
 ├── netlify/
 │   ├── functions/       # mailer / resolve-music / music-stream / music-lyric · auth / account-* / submission-create / comments / invite-accept / email-link-verify / password-reset-short / admin-*
-│   └── functions/_lib/  # oss.mjs（转存/SHA-256 寻址，FC 版见 cloud-fn/image-backup/）· netease-public.mjs（公益 Meting）
+│   └── functions/_lib/  # oss.mjs（转存/SHA-256 寻址）· netease-public.mjs（公益 Meting）
 ├── public/              # robots.txt 等静态文件
 ├── scripts/             # changelog 同步 · git 钩子安装 · OSS 回填
 ├── sql/                 # 数据库迁移脚本 + 架构演进文档（站内 /docs 数据源）
