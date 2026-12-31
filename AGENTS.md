@@ -63,7 +63,7 @@
 
 ```bash
 # 默认直连（服务器已放行本机；先试这个）
-ssh -i backup/ssh/lrcshare_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes lrcshare@154.219.103.25 "<命令>"
+ssh -p 32929 -i backup/ssh/lrcshare_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes lrcshare@154.219.103.25 "<命令>"
 
 # 直连失败且确认是本机网络问题，再挂代理
 ssh -o "ProxyCommand=/mingw64/bin/connect.exe -H 127.0.0.1:7897 %h %p" \
@@ -288,12 +288,12 @@ curl.exe -s -b $jar -H "Origin: http://localhost:5173" `
 
 ```powershell
 # 方式 A：SQL 文件走 stdin（必须带 docker exec -i，否则 stdin 不生效）
-Get-Content -Raw "C:\...\x.sql" | ssh -i backup/ssh/lrcshare_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes `
+Get-Content -Raw "C:\...\x.sql" | ssh -p 32929 -i backup/ssh/lrcshare_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes `
   lrcshare@154.219.103.25 "sudo -n docker exec -i lrcshare-postgres psql -U postgres -d lrcshare_prod"
 
 # 方式 B：复杂脚本先写文件 → scp 上传 → ssh bash（避开 -i 与 {{ }} 被 PowerShell 解析）
-scp.exe -i backup/ssh/lrcshare_ed25519 ... "C:\...\x.sh" lrcshare@154.219.103.25:/tmp/x.sh
-ssh.exe -i backup/ssh/lrcshare_ed25519 ... lrcshare@154.219.103.25 "bash /tmp/x.sh"
+scp.exe -P 32929 -i backup/ssh/lrcshare_ed25519 ... "C:\...\x.sh" lrcshare@154.219.103.25:/tmp/x.sh
+ssh.exe -p 32929 -i backup/ssh/lrcshare_ed25519 ... lrcshare@154.219.103.25 "bash /tmp/x.sh"
 ```
 
 测试数据清理模板（按实际主键替换）：

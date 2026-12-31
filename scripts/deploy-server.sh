@@ -22,7 +22,7 @@ LISTF="/tmp/lrcshare-list-$$.txt"
 DRY_RUN=0
 [ "${1:-}" = "--dry-run" ] && DRY_RUN=1
 
-SSH="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o BatchMode=yes $SSH_HOST"
+SSH="ssh -p ${SSH_PORT:-32929} -i $SSH_KEY -o IdentitiesOnly=yes -o BatchMode=yes $SSH_HOST"
 
 # 排除：产物、版本库、本地私有目录、密钥文件
 EXCLUDES=(

@@ -42,7 +42,7 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+          ssh-keyscan -p 32929 -H "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
 
       - name: 同步源码到服务器
         if: steps.guard.outputs.skip == 'false'
@@ -53,12 +53,12 @@ jobs:
             --exclude 'dist' \
             --exclude '.env.local' \
             --exclude '.worktrees' \
-            -e "ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+            -e "ssh -p 32929 -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
             ./ "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/opt/lrcshare/app/src/"
 
       - name: 服务器构建并重启
         if: steps.guard.outputs.skip == 'false'
         run: |
-          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+          ssh -p 32929 -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" \
             "set -e; sudo -n cp -f /opt/lrcshare/app/src/deploy/server/ops/deploy.sh /opt/lrcshare/ops/deploy.sh; sudo -n cp -f /opt/lrcshare/app/src/deploy/server/ops/health-check.sh /opt/lrcshare/ops/health-check.sh; sudo -n sed -i 's/\r\$//' /opt/lrcshare/ops/deploy.sh /opt/lrcshare/ops/health-check.sh; sudo -n chmod 755 /opt/lrcshare/ops/deploy.sh; bash /opt/lrcshare/ops/deploy.sh ${{ github.sha }}"
