@@ -1,0 +1,1067 @@
+{
+  "generatedAt": "2026-12-31T02:43:42.357Z",
+  "entries": [
+    {
+      "id": "56",
+      "file": "sql/56-contributor-qq-avatar.sql",
+      "slug": "contributor-qq-avatar",
+      "title": "贡献者头像补充 QQ 兜底",
+      "date": "2026-12-31",
+      "commit": "966d3c0",
+      "subject": "fix(contributor): 贡献者头像补 QQ 兜底，1 -> 19 个真实头像",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 56 · 贡献者头像补充 QQ 兜底（数字 QQ 号 / 数字 QQ 邮箱） ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "账号化后贡献者目录改读 identity.auth_user，头像只取 image 字段。 但大量历史账号从未主动设置头像，导致贡献者页、歌词行署名、开放 API 一律落到站点默认 logo。评论区（netlify/functions/_lib/comments-store.mjs） 早已有「数字 QQ 号或数字 QQ 邮箱推导 qlogo」的兜底，本函数缺这一段， 属于同一逻辑的两处实现。 "
+        },
+        {
+          "label": "本次",
+          "text": "把该兜底补进 RPC，返回列与语义完全不变（仅 avatar 由空变为 qlogo URL）。 作用于三处消费方：主站作者名与头像、歌词行署名、开放 API 署名。 "
+        },
+        {
+          "label": "边界",
+          "text": "@legacy.local 等非 QQ 数字邮箱无法推导，avatar 仍为 NULL（前端落默认图）。"
+        },
+        {
+          "label": "幂等",
+          "text": "CREATE OR REPLACE；授权沿用 sql/40 的口径（REVOKE 后只授予 anon/authenticated）。 ============================================================================"
+        }
+      ],
+      "tables": [],
+      "functions": [
+        "get_public_contributor_profiles",
+        "get_public_contributors"
+      ]
+    },
+    {
+      "id": "55",
+      "file": "sql/55-submission-update-per-version.sql",
+      "slug": "submission-update-per-version",
+      "title": "修改申请按「歌词版本」维度排队",
+      "date": "2026-12-31",
+      "commit": "1fb53f5",
+      "subject": "feat(v4): 自助修改/删除已发布内容、审核端逐字段采纳与批量审核、首页系统状态面板、SSR 运行时",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "55. 修改申请按「歌词版本」维度排队 "
+        },
+        {
+          "label": "背景",
+          "text": "已发布内容的修改申请现在复用投稿页整包表单（歌名/歌手/专辑/时长/曲目/视频/歌词）， 一条申请只覆盖它自己那个歌词版本。同一首歌通常有多个版本（LRC 多语言、TTML 多版本）， 作者可能同时申请修改不同版本——原索引 (submitter_account_id, target_song_id) 会把它们 互相挡成 409，与「按版本审批」的业务口径冲突。  改为 (submitter_account_id, target_song_id, song_data->>'version_id')： * 同一账号对同一首歌的不同歌词版本，可各有一条待审修改申请； * 同一个歌词版本仍只允许一条待审（并发重复提交照旧返回 409 DUPLICATE_PENDING）。 * 历史 content_update 行同样带 song_data.version_id；缺该键的老行在唯一索引里按 NU"
+        }
+      ],
+      "tables": [
+        "submissions"
+      ],
+      "functions": []
+    },
+    {
+      "id": "54",
+      "file": "sql/54-music-shares-trash-dedup.sql",
+      "slug": "music-shares-trash-dedup",
+      "title": "歌曲分享垃圾箱：去重索引 / 查重 RPC / 贡献者统计口径收口",
+      "date": "2026-12-31",
+      "commit": "1fb53f5",
+      "subject": "feat(v4): 自助修改/删除已发布内容、审核端逐字段采纳与批量审核、首页系统状态面板、SSR 运行时",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 54 · 歌曲分享垃圾箱：去重索引 / 查重 RPC / 贡献者统计口径收口 ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "music_shares 已加软删列（deleted_at / deleted_from_status），用户可把 自己的分享「移入垃圾箱」（软删，行仍在库、status 保持原值）。53 号脚本 只收紧了公开读策略（music_shares_anon_select 加 deleted_at IS NULL）， 但下面三处仍按「行存在 = 已发布」判断，导致垃圾箱内容继续占位：  ① 唯一索引 uq_music_shares_approved_platform / uq_music_shares_approved_song 的谓词是 status='approved'，软删行仍占位： - 用户删掉自己的分享后想重新投稿同一条平台内容，站长审核通过时会撞 唯一索引（23505 / 409），审核端只能报「已存在」，无法通过； - 用户点「恢复」时，若期间已有另一条同平台/同曲分享通过，同样 "
+        },
+        {
+          "label": "幂等",
+          "text": "DROP INDEX IF EXISTS + CREATE INDEX / CREATE OR REPLACE FUNCTION，可重复执行。 数据前提：当前库 deleted_at IS NOT NULL 的行数为 0；即便非 0，谓词变窄（从索引里 移出软删行）也只会让索引更宽松，不会因存量数据冲突而失败。 ============================================================================"
+        }
+      ],
+      "tables": [
+        "music_shares"
+      ],
+      "functions": [
+        "check_music_share_dup",
+        "get_public_contributors"
+      ]
+    },
+    {
+      "id": "53",
+      "file": "sql/53-music-shares-trash-rls.sql",
+      "slug": "music-shares-trash-rls",
+      "title": "歌曲分享垃圾箱：公开读策略补 `deleted_at IS NULL`",
+      "date": "2026-12-31",
+      "commit": "1fb53f5",
+      "subject": "feat(v4): 自助修改/删除已发布内容、审核端逐字段采纳与批量审核、首页系统状态面板、SSR 运行时",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 53 · 歌曲分享垃圾箱：公开读策略补 deleted_at IS NULL ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "music_shares 已加软删列（deleted_at / deleted_from_status），“我的投稿 · 歌曲分享”支持移入垃圾箱 / 恢复 / 彻底删除。软删后行仍在库里且 status 保持 原值（通常是 approved），如果不收紧公开读策略，垃圾箱里的分享会继续出现在 前台（/music-shares、贡献者主页「TA 分享的歌曲」、底部播放器曲库）。  本脚本只改一条策略：music_shares_anon_select（策略名、作用表、角色、命令均不变， 仅 USING 条件追加 deleted_at IS NULL）。策略原文取自 db/schema.sql： 改动前： CREATE POLICY music_shares_anon_select ON public.music_shares AS PERMISSIVE FOR SELECT TO anon "
+        },
+        {
+          "label": "幂等",
+          "text": "DROP POLICY IF EXISTS + CREATE POLICY，可重复执行。 生效：RLS 策略变更无需 NOTIFY pgrst，下一次查询即生效。  另注（本脚本不处理，留待单独决策）： uq_music_shares_approved_platform / uq_music_shares_approved_song 的唯一索引谓词是 status='approved'，软删行仍占位。垃圾箱中的分享若要重新投稿同一平台内容， 会撞唯一索引（409）。如需放开，需另写 DDL 把谓词改为 status='approved' AND deleted_at IS NULL。 ============================================================================"
+        }
+      ],
+      "tables": [],
+      "functions": []
+    },
+    {
+      "id": "52",
+      "file": "sql/52-user-submission-edit-delete.sql",
+      "slug": "user-submission-edit-delete",
+      "title": "用户自助修改 / 删除已发布投稿",
+      "date": "2026-12-31",
+      "commit": "1fb53f5",
+      "subject": "feat(v4): 自助修改/删除已发布内容、审核端逐字段采纳与批量审核、首页系统状态面板、SSR 运行时",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 52 · 用户自助修改 / 删除已发布投稿（v4） ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "V4「我的投稿」允许投稿人自助修改已发布内容、把投稿移入垃圾箱、恢复或 彻底删除。站长账号（identity.auth_user.is_owner = true）免审直写业务表； 其他账号一律走 submissions 审核流，由后台审核通过后才落库。  新增列： type                  投稿动作：create=新建投稿（含 song/song_version/profile）， update=修改已发布内容（编辑既有歌词版本，不新增版本） target_song_id        type=update 时的目标歌曲 ID（song_data 内冗余一份便于审计） deleted_at            软删时间：非空 = 已进垃圾箱（列表默认过滤） deleted_from_status   删除前状态记忆：恢复时据此还原 status（pending/app"
+        },
+        {
+          "label": "幂等",
+          "text": "列/索引使用 IF NOT EXISTS；CHECK 约束先查 pg_constraint 再建。 ============================================================================"
+        }
+      ],
+      "tables": [
+        "submissions"
+      ],
+      "functions": []
+    },
+    {
+      "id": "51",
+      "file": "sql/51-contact-email-revert.sql",
+      "slug": "contact-email-revert",
+      "title": "fix(mail): SMTP 配置统一到 settings 表；站长联系邮箱回退 lrcshare@qq.com",
+      "date": "2026-12-29",
+      "commit": "5f01390",
+      "subject": "fix(mail): SMTP 配置统一到 settings 表；站长联系邮箱回退 lrcshare@qq.com",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "撤销 sql/47：站长公开联系邮箱由 service@lrcshare.com 改回 lrcshare@qq.com  起因：service@lrcshare.com 由 Cloudflare Email Routing 收信转发（MX = route*.mx.cloudflare.net）， 只具备收信能力，不具备发信能力。把它作为发件地址需要 Google Workspace 或第三方发信服务， 成本不划算，故整体回退到原有 QQ 邮箱。  影响面与 sql/47 严格对称（4 处）： public.articles.about.content public.settings(admin_email) identity.auth_user.contact_value public.contributors_retired_20261222.contact_value  明确不改：登录"
+        }
+      ],
+      "tables": [],
+      "functions": []
+    },
+    {
+      "id": "50",
+      "file": "sql/50-search-songs-perf.sql",
+      "slug": "search-songs-perf",
+      "title": "feat(api): 开放 API 迁至自建网关（配额+用量审计），搜索宽泛关键词提速",
+      "date": "2026-12-29",
+      "commit": "1f0882c",
+      "subject": "feat(api): 开放 API 迁至自建网关（配额+用量审计），搜索宽泛关键词提速",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "50 · search_songs 性能重构（艺术家词表按歌物化，消除每 token 重算）  ═══ 问题 ═══ /v1/search 对宽泛关键词（\"a\"、\"a b\"）必 502。原因不是 trgm 索引缺失，而是： PostgREST 的 pgRpc 带 Prefer: count=exact（cloudflare/open-api.js L580-595）， PostgREST 会为取精确总数把 set-returning RPC 执行两遍；而 anon 角色 statement_timeout = 3s（全局收紧，不能为个别端点放宽）。 单跑已 2.6s 的 search_songs，两遍必然触发 57014。  实测分解（生产库 lrcshare_restore_p3，published 779 首，psql 直连）： recall 臂（search_text LIKE + "
+        }
+      ],
+      "tables": [],
+      "functions": [
+        "search_songs"
+      ]
+    },
+    {
+      "id": "49",
+      "file": "sql/49-open-api-quota.sql",
+      "slug": "open-api-quota",
+      "title": "feat(api): 开放 API 迁至自建网关（配额+用量审计），搜索宽泛关键词提速",
+      "date": "2026-12-29",
+      "commit": "1f0882c",
+      "subject": "feat(api): 开放 API 迁至自建网关（配额+用量审计），搜索宽泛关键词提速",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "49-open-api-quota.sql 自建开放 API（第二阶段）：按 KEY 的配额计量 + 用量聚合，替代 Cloudflare Analytics Engine。 "
+        },
+        {
+          "label": "背景",
+          "text": "api.lrcshare.com 从 Worker 迁到本机 Node（deploy/open-api.mjs），KV / Cache API / Analytics Engine 三个边缘能力都不存在了，等价物落在本机 PostgreSQL： * KV 鉴权快照      → 应用内 60s TTL 内存快照（不落库） * Analytics Engine → api_usage_log（日 × key_hash × ip 聚合，供 /internal/usage 两种模式） * 新增配额          → api_usage_counters（分钟 / 日 两个窗口）+ consume_api_quota()  口径（与迁移前保持一致，前端无需改）： * 天窗口 = UTC 自然日 0-24 点（库 timezone 为 UTC；AE 免费额度也按 UTC 零点重置） * 用量查询"
+        }
+      ],
+      "tables": [
+        "api_keys",
+        "api_usage_counters",
+        "api_usage_log"
+      ],
+      "functions": [
+        "api_usage_daily",
+        "api_usage_detail",
+        "cleanup_api_usage",
+        "consume_api_quota",
+        "log_api_usage"
+      ]
+    },
+    {
+      "id": "47",
+      "file": "sql/47-contact-email-update.sql",
+      "slug": "contact-email-update",
+      "title": "全站联系邮箱更换",
+      "date": "2026-12-29",
+      "commit": "357e815",
+      "subject": "chore(contact): 全站联系邮箱切换为 service@lrcshare.com",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================= 47-contact-email-update.sql 全站联系邮箱更换：lrcshare@qq.com → service@lrcshare.com（数据层）  改动范围（4 处）： 1. public.articles                       关于页文章 content（4 处：邮件投稿 / 帮忙制作 / 联系我们 / 侵权投诉） 2. public.settings                       admin_email（审核邮件底部联系邮箱 + 新投稿通知收件人） 3. identity.auth_user                    contact_value 公开联系方式（实测仅 c"
+        }
+      ],
+      "tables": [],
+      "functions": []
+    },
+    {
+      "id": "46",
+      "file": "sql/46-backfill-submitter-account.sql",
+      "slug": "backfill-submitter-account",
+      "title": "历史投稿归属回填（contributor_id → submitter_account_id）",
+      "date": "2026-12-24",
+      "commit": "fae6bea",
+      "subject": "feat(submit): 投稿身份彻底账号化(去贡献者搜索/手填资料/profile投稿入口)；sql/46历史投稿归属回填生产执行(116+2行)",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 46 · 历史投稿归属回填：contributor_id → submitter_account_id ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "账号体系上线（2026-12-23）前的历史投稿 submitter_account_id 全为 NULL， 「我的投稿」（/api/account/submissions）按账号 id 过滤，导致历史作品谁都查不到。  依据：sql/35 迁移规则「账号 ID 直接沿用 contributors.id」，因此历史投稿中 contributor_id 能对上 identity.auth_user.id 的行，投稿人就是该账号本人。  口径（保守，不猜测）： * 只回填 submitter_account_id IS NULL 且 contributor_id 命中现有账号 id 的行； * contributor_id 对不上任何账号的行（匿名投稿 / 未迁移贡献者）保持 NULL； * 已有 submitter_account_id 的行（账号体系上线后的新投稿）一律不动。 "
+        },
+        {
+          "label": "幂等",
+          "text": "重复执行命中 0 行。不改 schema、不改权限、不删数据。 ============================================================================"
+        }
+      ],
+      "tables": [],
+      "functions": []
+    },
+    {
+      "id": "45",
+      "file": "sql/45-nickname-unique.sql",
+      "slug": "nickname-unique",
+      "title": "feat(v4): 注册人机验证与密码/昵称策略、邀请邮件直达；修复账号函数跨域预检",
+      "date": "2026-12-23",
+      "commit": "ab5b91e",
+      "subject": "feat(v4): 注册人机验证与密码/昵称策略、邀请邮件直达；修复账号函数跨域预检",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 45 · 昵称全量唯一（大小写不敏感 + 去首尾空格） ---------------------------------------------------------------------------- 位置：identity schema（auth_user.name）。"
+        },
+        {
+          "label": "背景",
+          "text": "昵称虽非登录用户名，但作为贡献者公开展示署名，重名会造成归属混淆。 规则：lower(btrim(name)) 全量唯一，覆盖 active 与 invited 等全部账号状态。 前置：执行前必须已消除存量重名。本环境已删除无任何作品引用的注册测试号， 保留 ct_owner 站长账号及其全部作品署名引用（零改动）。 应用层：注册 / 邀请激活 / 本人资料保存三路径写入前先查重（NICKNAME_TAKEN）， 本索引作为并发兜底（唯一冲突 23505 → 同一文案）。"
+        },
+        {
+          "label": "幂等",
+          "text": "CREATE UNIQUE INDEX IF NOT EXISTS，可重复执行。 ============================================================================"
+        }
+      ],
+      "tables": [
+        "identity"
+      ],
+      "functions": []
+    },
+    {
+      "id": "44",
+      "file": "sql/44-invite-email-delivery.sql",
+      "slug": "invite-email-delivery",
+      "title": "feat(v4): 注册人机验证与密码/昵称策略、邀请邮件直达；修复账号函数跨域预检",
+      "date": "2026-12-23",
+      "commit": "ab5b91e",
+      "subject": "feat(v4): 注册人机验证与密码/昵称策略、邀请邮件直达；修复账号函数跨域预检",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 44 · 邮件直达邀请免验证码（sent_to_email） ---------------------------------------------------------------------------- 位置：identity schema（与 37 号邀请表同库）。"
+        },
+        {
+          "label": "背景",
+          "text": "邀请链接由后台直接发送到贡献者本人邮箱时，点击链接本身即证明邮箱 所有权，激活页不再要求填写邮箱和验证码；手动私发的邀请保持原流程。 本脚本只加一列，不改数据、不动 public schema： * sent_to_email 为空 = 手动私发邀请（需邮箱 + 验证码）； * sent_to_email 非空 = 邮件直达邀请（邮箱预填只读，仅设密码）。 ============================================================================"
+        }
+      ],
+      "tables": [
+        "identity"
+      ],
+      "functions": []
+    },
+    {
+      "id": "43",
+      "file": "sql/43-account-directory-functions-v2.sql",
+      "slug": "account-directory-functions-v2",
+      "title": "feat(v4): 贡献者体系并入账号体系，修复后台归属/审核/撤回与歌词行写入",
+      "date": "2026-12-22",
+      "commit": "d0ed18d",
+      "subject": "feat(v4): 贡献者体系并入账号体系，修复后台归属/审核/撤回与歌词行写入",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 43 · 公开只读贡献者函数修正（账号体系口径收口） ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "40 号脚本上线后暴露三处口径问题，本脚本重定义三个只读函数修正： 1) get_public_contributor：原复用目录函数 → 未开目录开关/仅投版本账号主页 404； 改为按 id 直取未停用账号（不再受目录收录规则限制）。 2) get_public_contributor_profiles：原排除停用账号 → 停用后其已发布作品作者名 静默消失；改为停用账号仍返回昵称/头像（仅目录与下拉排除停用）。 3) get_public_contributors：目录收录原只看歌曲/分享，漏掉「仅投歌词版本」账号； 纳入已发布 lyric_versions 计数（song_count 仍按旧口径只统计歌曲）。 另：历史 43 位贡献者迁移时若未置 show_in_contributors=true，无作品账号会从名单 消失；本脚本对 contributor_legacy_id 非空"
+        }
+      ],
+      "tables": [],
+      "functions": [
+        "get_public_contributor",
+        "get_public_contributor_profiles",
+        "get_public_contributors"
+      ]
+    },
+    {
+      "id": "42",
+      "file": "sql/42-archive-contributors.sql",
+      "slug": "archive-contributors",
+      "title": "归档 contributors 与迁移映射表（先改名，30 天后才 DROP）",
+      "date": "2026-12-22",
+      "commit": "d0ed18d",
+      "subject": "feat(v4): 贡献者体系并入账号体系，修复后台归属/审核/撤回与歌词行写入",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 42 · 归档 public.contributors 与迁移映射表（先改名，30 天后才 DROP） ---------------------------------------------------------------------------- 前置（必须已全部完成）： * 39 账号侧 sort / avatar_backup 已回填； * 40 公开只读函数已上线且前端已切读（贡献者名单 / 主页 / 歌曲卡 / 分享卡 / 歌词版本 / SSG）； * 41 四表外键已摘除，audit_contributor_orphans() 全 0； * 后台贡献者页与合并入口已下线，审核写入改走 admin-accounts。  "
+        }
+      ],
+      "tables": [
+        "contributors",
+        "identity"
+      ],
+      "functions": []
+    },
+    {
+      "id": "41",
+      "file": "sql/41-contributor-id-foreign-keys.sql",
+      "slug": "contributor-id-foreign-keys",
+      "title": "摘除四张公开表到 contributors 的外键（服务端校验 + 审计兜底）",
+      "date": "2026-12-22",
+      "commit": "d0ed18d",
+      "subject": "feat(v4): 贡献者体系并入账号体系，修复后台归属/审核/撤回与歌词行写入",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 41 · 摘除四张公开表到 public.contributors 的外键（改由服务端校验 + 审计函数兜底） ---------------------------------------------------------------------------- 用户裁定（2026-12-22）：不建跨 schema 外键。 原因：热备恢复流程会 DROP SCHEMA public CASCADE 后重放 schema.sql， 不带 identity schema（scripts/db-restore.mjs:304-334）；若 public 表外键指向 identity.auth_user，恢复时必然找不到被引用行而失败。  本"
+        }
+      ],
+      "tables": [
+        "lyric_versions",
+        "music_shares",
+        "songs",
+        "submissions"
+      ],
+      "functions": [
+        "audit_contributor_orphans"
+      ]
+    },
+    {
+      "id": "40",
+      "file": "sql/40-public-contributor-functions.sql",
+      "slug": "public-contributor-functions",
+      "title": "feat(v4): 贡献者体系并入账号体系，修复后台归属/审核/撤回与歌词行写入",
+      "date": "2026-12-22",
+      "commit": "d0ed18d",
+      "subject": "feat(v4): 贡献者体系并入账号体系，修复后台归属/审核/撤回与歌词行写入",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 40 · 公开只读贡献者函数（从 identity.auth_user 读，替代 public.contributors） ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "浏览器角色 anon / authenticated 对 identity schema 没有 USAGE（32 号脚本）， PostgREST 也无法把 identity 作为嵌入表查询。因此贡献者名单、贡献者主页、 歌曲/分享/歌词版本的作者名，统一改为 public schema 下的只读 SECURITY DEFINER 函数。  返回列与现有前端 Contributor 类型保持一致，前端组件不需要跟着改数据结构： id, name, avatar, avatar_backup, bio, public_bio, contact_value, public_contact, is_owner, created_at, sort, tags, song_count  口径： * 目录收录：status <> 'disabled' 且（show_in_contributors 或 有"
+        }
+      ],
+      "tables": [],
+      "functions": [
+        "get_public_contributor",
+        "get_public_contributor_options",
+        "get_public_contributor_profiles",
+        "get_public_contributors"
+      ]
+    },
+    {
+      "id": "39",
+      "file": "sql/39-account-directory-columns.sql",
+      "slug": "account-directory-columns",
+      "title": "feat(v4): 贡献者体系并入账号体系，修复后台归属/审核/撤回与歌词行写入",
+      "date": "2026-12-22",
+      "commit": "d0ed18d",
+      "subject": "feat(v4): 贡献者体系并入账号体系，修复后台归属/审核/撤回与歌词行写入",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 39 · 账号侧目录列补齐（sort / avatar_backup） ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "贡献者页、贡献者名单、SSG 路径将改为读 identity.auth_user。 旧 public.contributors 的 sort（置顶排序）与 avatar_backup（图片灾备）在 identity.auth_user 上没有对应列，本脚本先补齐并回填，不改外键、不改读取方。  口径： * 只回填 43 个已映射账号（contributor_legacy_id 非空且能在旧表找到）； * 不迁移 location（用户 2026-12-22 裁定：前台从未展示，直接丢弃）； * 幂等：ADD COLUMN IF NOT EXISTS + 回填可重复执行。 ============================================================================"
+        }
+      ],
+      "tables": [
+        "identity"
+      ],
+      "functions": []
+    },
+    {
+      "id": "38",
+      "file": "sql/38-two-factor.sql",
+      "slug": "two-factor",
+      "title": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "date": "2026-12-22",
+      "commit": "bfd3f1b",
+      "subject": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 38 · Better Auth 1.7.30 two-factor 插件 · TOTP / 备用恢复码 ---------------------------------------------------------------------------- 目标：为 identity.auth_user 增加 2FA 开关，并保存 Better Auth twoFactor 插件所需的 TOTP secret、加密备用码、验证状态和登录失败锁定状态。  范围：仅新增结构，不写入任何用户数据，不启用任何现有账号的 2FA。"
+        },
+        {
+          "label": "幂等",
+          "text": "ADD COLUMN / CREATE TABLE / INDEX IF NOT EXISTS；RLS、REVOKE 可重复执行。 用法：在目标 Supabase Postgres 的 SQL Editor 整段执行。 ============================================================================"
+        }
+      ],
+      "tables": [
+        "identity"
+      ],
+      "functions": []
+    },
+    {
+      "id": "37",
+      "file": "sql/37-contributor-invite-activation.sql",
+      "slug": "contributor-invite-activation",
+      "title": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "date": "2026-12-22",
+      "commit": "bfd3f1b",
+      "subject": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 37 · 历史贡献者邀请激活（一次性邀请链接 + 邮箱验证码） ---------------------------------------------------------------------------- 位置：identity schema（与 32/34 号认证账号结构一致）。 本脚本只新增邀请令牌、邀请邮箱验证码和邮件日志用途约束： * 不批量预建 auth_user； * 不修改 public.contributors、作品归属或投稿数据； * 邀请令牌和 6 位邮箱验证码均只保存 SHA-256 哈希； * 明文邀请链接只在管理员生成时由函数返回一次； * 邀请令牌 30 天有效；验证码 10 分钟有效、最多校验 5"
+        }
+      ],
+      "tables": [
+        "identity"
+      ],
+      "functions": []
+    },
+    {
+      "id": "36",
+      "file": "sql/36-contributor-account-readonly-audit.sql",
+      "slug": "contributor-account-readonly-audit",
+      "title": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "date": "2026-12-22",
+      "commit": "bfd3f1b",
+      "subject": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 36 · 旧 contributors → auth_user 账号归属只读审计 ---------------------------------------------------------------------------- 适用：已执行 32~35 的 v4 库；主库执行前需按实际认证 schema 调整 identity。 性质：纯只读。不创建表、不插入/更新/删除、不预建账号、不回填作品。  用途： 1. 盘点旧贡献者与 auth_user 的显式绑定、邮箱候选和冲突； 2. 盘点 songs / lyric_versions 的旧归属及可恢复的发布引用； 3. 分开审计 submissions / music_share"
+        }
+      ],
+      "tables": [],
+      "functions": []
+    },
+    {
+      "id": "35",
+      "file": "sql/35-contributor-account-migration.sql",
+      "slug": "contributor-account-migration",
+      "title": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "date": "2026-12-22",
+      "commit": "bfd3f1b",
+      "subject": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 35 · 历史 contributors → identity.auth_user 预建映射（v4 试迁移） ---------------------------------------------------------------------------- 本文件采用“先建审阅映射表，再执行插入”的两阶段结构。 默认只创建 identity.contributor_account_map 并填充映射，不修改 auth_user， 不改作品归属，不删除 public.contributors，也不发送邮件。  账号 ID 规则： 直接沿用 contributors.id，便于作品归属和旧主页平滑过渡； 若该 ID 已被现有账号占用，则"
+        }
+      ],
+      "tables": [
+        "identity"
+      ],
+      "functions": []
+    },
+    {
+      "id": "34",
+      "file": "sql/34-account-profiles.sql",
+      "slug": "account-profiles",
+      "title": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "date": "2026-12-22",
+      "commit": "bfd3f1b",
+      "subject": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 34 · 账号公开资料、QQ 头像与历史作者迁移字段 ---------------------------------------------------------------------------- 位置：当前环境 Supabase 的 identity schema（Better Auth 唯一账号表）。 本脚本只扩展 auth_user，不改 public.contributors、作品外键或投稿流程。 普通用户只能通过 /api/account/profile 修改自己的展示资料； 目录开关、站长标识、激活/邀请状态只能由管理员服务端维护。 =========================================="
+        }
+      ],
+      "tables": [
+        "identity"
+      ],
+      "functions": []
+    },
+    {
+      "id": "33",
+      "file": "sql/33-comments.sql",
+      "slug": "comments",
+      "title": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "date": "2026-12-22",
+      "commit": "bfd3f1b",
+      "subject": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 33 · 全站账号评论、两级回复与点赞（v4 先验证） ---------------------------------------------------------------------------- 身份：author_account_id 保存 Better Auth 用户 ID。认证表迁入 identity 后 可另行增加外键；本脚本不依赖认证库位置，也不复制用户资料。 权限：浏览器 anon/authenticated 不直接读写；全部由 Netlify 服务端校验 Better Auth 会话后使用 service_role 访问。 内容：纯文本，不在数据库拼接 HTML；删除主评论保留占位，回复继续展示。 ======"
+        }
+      ],
+      "tables": [
+        "comment_likes",
+        "comments"
+      ],
+      "functions": [
+        "comment_create",
+        "comment_moderate",
+        "comment_toggle_like"
+      ]
+    },
+    {
+      "id": "32",
+      "file": "sql/32-better-auth-supabase-identity.sql",
+      "slug": "better-auth-supabase-identity",
+      "title": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "date": "2026-12-22",
+      "commit": "bfd3f1b",
+      "subject": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 32 · Better Auth 1.7.30 · Supabase identity schema ---------------------------------------------------------------------------- 目标：把普通用户认证表放进当前环境的 Supabase 业务库，与 public 隔离。 * identity 独立于 Supabase 自带 auth schema，也独立于会被备份恢复重建的 public； * 表名、字段与 sql/29-better-auth-neon.sql、31-auth-email-short-links.sql 对齐； * 本脚本只创建结构并收回浏览器角色"
+        },
+        {
+          "label": "幂等",
+          "text": "CREATE SCHEMA/TABLE/INDEX IF NOT EXISTS；RLS、REVOKE 可重复执行。 注意：执行本脚本不等于切换认证流量。切换前仍需设置 AUTH_DATABASE_URL 为当前 Supabase 的 Postgres 连接串，并设置 AUTH_DB_SCHEMA=identity。 ============================================================================"
+        }
+      ],
+      "tables": [
+        "identity"
+      ],
+      "functions": []
+    },
+    {
+      "id": "31",
+      "file": "sql/31-auth-email-short-links.sql",
+      "slug": "auth-email-short-links",
+      "title": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "date": "2026-12-22",
+      "commit": "bfd3f1b",
+      "subject": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 31 · Better Auth 验证邮件短票据（仅 v4 Neon 认证库） ---------------------------------------------------------------------------- 不明文保存短码或 Better Auth 原始 token： code_hash       = SHA-256(短码)，用于索引与查找； token_ciphertext= AES-256-GCM(原始验证 token)，兑换时解密。 原始 token 仍由 Better Auth 校验，不绕过其签名、过期和邮箱绑定。"
+        },
+        {
+          "label": "幂等",
+          "text": "CREATE TABLE/INDEX IF NOT EXISTS；不修改已有账号、会话或邮件日志。 ============================================================================"
+        }
+      ],
+      "tables": [
+        "auth_email_verification_link"
+      ],
+      "functions": []
+    },
+    {
+      "id": "30",
+      "file": "sql/30-v4-restore-grants.sql",
+      "slug": "v4-restore-grants",
+      "title": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "date": "2026-12-22",
+      "commit": "bfd3f1b",
+      "subject": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 30 · v4 恢复环境授权补全（仅用于从逻辑备份重建的 Supabase） ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "export_schema() 导出表、函数、RLS，但不导出 GRANT/REVOKE。 DROP SCHEMA public 后，anon/authenticated/service_role 失去 schema USAGE， 所有表也没有 API 权限。本脚本按项目既有安全模型补齐最小权限。  适用：v4 测试库；不是生产迁移，不要直接在主库执行。"
+        },
+        {
+          "label": "幂等",
+          "text": "GRANT/REVOKE 可重复执行。 ============================================================================"
+        }
+      ],
+      "tables": [],
+      "functions": []
+    },
+    {
+      "id": "29",
+      "file": "sql/29-better-auth-neon.sql",
+      "slug": "better-auth-neon",
+      "title": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "date": "2026-12-22",
+      "commit": "bfd3f1b",
+      "subject": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ Better Auth 1.7.30 · Neon Postgres 认证表 执行位置：v4 独立 Neon 数据库（不是 Supabase public schema） 说明： * 表名与 netlify/functions/_lib/auth.mjs 的 modelName 对应； * 字段使用 Better Auth 默认 camelCase，SQL 中必须双引号； * 不在函数启动时自动执行本脚本； * 幂等：CREATE TABLE/INDEX IF NOT EXISTS，不修改已有密码或会话。 ==================================================================="
+        }
+      ],
+      "tables": [
+        "auth_account",
+        "auth_email_send_log",
+        "auth_rate_limit",
+        "auth_session",
+        "auth_user",
+        "auth_verification"
+      ],
+      "functions": []
+    },
+    {
+      "id": "28",
+      "file": "sql/28-user-submission-ownership.sql",
+      "slug": "user-submission-ownership",
+      "title": "登录账号与投稿归属 + 收回匿名投稿写入",
+      "date": "2026-12-22",
+      "commit": "bfd3f1b",
+      "subject": "feat(v4): 账号体系、评论区与后台管理进入 v4 验收",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 28 · 登录账号与投稿归属（v4 测试库先执行） 账号来自独立 Neon Better Auth；submitter_account_id 仅保存用户 ID， 不创建跨数据库外键，也不自动关联历史匿名投稿。  重要：必须先部署并验证 /api/submissions/create，再执行本脚本末尾的 REVOKE anon INSERT，否则旧版前端的匿名投稿会被中断。"
+        },
+        {
+          "label": "幂等",
+          "text": "列和索引使用 IF NOT EXISTS；REVOKE 可重复执行。 ============================================================================"
+        }
+      ],
+      "tables": [
+        "music_shares",
+        "submissions"
+      ],
+      "functions": []
+    },
+    {
+      "id": "27",
+      "file": "sql/27-secdef-function-lockdown.sql",
+      "slug": "secdef-function-lockdown",
+      "title": "fix(security): 收紧图片抓取与投稿写权限",
+      "date": "2026-12-14",
+      "commit": "bdf6255",
+      "subject": "fix(security): 收紧图片抓取与投稿写权限",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 27 · SECURITY DEFINER 写函数执行权限收口（修复 08-01） 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（单事务，失败整体回滚）。 "
+        },
+        {
+          "label": "背景",
+          "text": "DB 实证（information_schema.role_routine_grants）确认以下三个 SECURITY DEFINER 歌词写函数对 anon 授予了 EXECUTE： - save_lyric_lines          全量替换歌词行表 - resolve_lyric_doubt       改歌词行 / 标记存疑 - rebuild_song_lyric_lines  删重建整表歌词行 这些函数以所有者身份执行、绕过 RLS，anon 可借此绕过 22 号 RLS 收紧， 匿名篡改任意歌曲的歌词行数据。 （admin_merge_contributors 查询无 anon，已正确收口，不动。）  效果：三个写函数仅 authenticated 可执行；anon / PUBLIC 全部收回。"
+        },
+        {
+          "label": "幂等",
+          "text": "REVOKE / GRANT 可重复执行。 ============================================================================"
+        }
+      ],
+      "tables": [],
+      "functions": []
+    },
+    {
+      "id": "26",
+      "file": "sql/26-submission-status-lockdown.sql",
+      "slug": "submission-status-lockdown",
+      "title": "fix(security): 收紧图片抓取与投稿写权限",
+      "date": "2026-12-14",
+      "commit": "bdf6255",
+      "subject": "fix(security): 收紧图片抓取与投稿写权限",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 26 · 投稿状态锁定：匿名投稿仅能插入 status='pending'（修复 16-01） 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（单事务，失败整体回滚）。 "
+        },
+        {
+          "label": "背景",
+          "text": "submissions 的「投稿：任何人可提交」策略原为 WITH CHECK (true)， 匿名用户可绕过前端（api.ts submitSubmissionV2 硬编码 status='pending'） 直接 POST 一条 status='approved' 的投稿，伪造「已通过」状态， 污染后台审核列表、误导站长。对比 music_shares 已用 WITH CHECK (status='pending') 强制锁定，submissions 漏了这层。  效果： - 匿名投稿（FOR INSERT TO public）只能写入 status='pending'； - approved / rejected / withdrawn 由后台审核 UPDATE 写入， 走「投稿：管理员可更新」策略，不受本 INSERT 策略约束。 "
+        },
+        {
+          "label": "幂等",
+          "text": "先 DROP 同名策略再 CREATE，可重复执行。 前端零改动：api.ts submitSubmissionV2 已硬编码 status='pending'，满足新约束。 ============================================================================"
+        }
+      ],
+      "tables": [],
+      "functions": []
+    },
+    {
+      "id": "25",
+      "file": "sql/25-remove-ttml-hub-sync.sql",
+      "slug": "remove-ttml-hub-sync",
+      "title": "移除 ttml-hub 同步（LunaBeat TTML HUB 连接）",
+      "date": "2026-11-26",
+      "commit": "8c1aa5f",
+      "subject": "feat: 移除 TTML Hub 同步、合并鉴权缓存、贡献者隐私与歌词渲染安全加固",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 25 · 移除 ttml-hub 同步（LunaBeat TTML HUB 连接） 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（单事务，失败整体回滚）。 "
+        },
+        {
+          "label": "背景",
+          "text": "终止与第三方歌词库 LunaBeat TTML HUB 的同步接入。 - 同步链路（Cloudflare Worker / GitHub Actions / Node 脚本）与后台管理页已从代码库移除 - 已入库歌词版本（lyric_versions.source = 'ttml-hub'）与「来自 TTML Hub」署名**保留** - 本脚本仅删除同步过程使用的两张中间表，不影响 lyric_versions 及任何歌/版本数据  说明： - 两张表的 RLS policy / 索引 / CHECK 约束随 DROP TABLE 一并删除 - lyric_versions 无外键引用这两张表，DROP 无级联影响 ============================================================================"
+        }
+      ],
+      "tables": [],
+      "functions": []
+    },
+    {
+      "id": "24",
+      "file": "sql/24-api-key-plaintext.sql",
+      "slug": "api-key-plaintext",
+      "title": "API Key 明文入库存档",
+      "date": "2026-11-05",
+      "commit": "34a5855",
+      "subject": "feat(api): API Key 明文存档与边缘白名单拦截同步",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 24 · API Key 明文入库存档 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（单事务，失败整体回滚）。 "
+        },
+        {
+          "label": "背景",
+          "text": "21 号脚本按常规安全惯例只存 SHA-256 哈希、明文仅签发时显示一次， 导致后台再也查不到 Key 明文。实际运维需要明文参与两件事： 1. 在 Cloudflare WAF 白名单规则里填写「合法 Key 集合」（规则只能匹配明文字符串） 2. 客户端配置丢失时，管理员能重新取回并下发 权衡：若攻击者已突破 admin RLS，哈希并不能阻止其调用 API（可直接改表或调 RPC）， 因此明文存档不构成额外实质风险；且 Key 本就随客户端分发。  说明： - 新增列对历史行默认为 NULL（旧 Key 明文已永久丢失，无法回填的保持 NULL） - 校验逻辑不变：Worker 仍用 SHA-256(key) 与 KV 中的 active hash 比对 - RLS 不变：api_keys 现有策略为 TO authenticated，新列自动继承，anon 仍不可见 ======"
+        }
+      ],
+      "tables": [
+        "api_keys"
+      ],
+      "functions": []
+    },
+    {
+      "id": "23",
+      "file": "sql/23-banned-ips.sql",
+      "slug": "banned-ips",
+      "title": "IP 黑名单：banned_ips 建表 + RLS + get_banned_ips()",
+      "date": "2026-11-04",
+      "commit": "1be3cd6",
+      "subject": "feat(open-api): API Key 用量监控与 IP 封禁",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 23 · IP 黑名单：banned_ips 建表 + RLS + get_banned_ips() RPC 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（单事务，失败整体回滚）。 "
+        },
+        {
+          "label": "背景",
+          "text": "开放 API 接入 Analytics Engine 用量分析后，可按「KEY → IP → 调用量」 定位滥用来源。管理员在后台一键封禁异常 IP，Worker 入口读黑名单直接拒绝 该 IP 的全部请求（纯 IP 粒度，不影响同 KEY 下其他 IP 的正常调用）。  IP 归一化约定（Worker 端 normalizeIpForBan 必须与本表存储格式一致， 否则「存的」和「比的」对不上，封禁不生效）： - IPv4：原样存储，如 1.2.3.4 - IPv6：取前 4 组 + '::/64'，如 2001:db8:85a3:0::/64（封整个 /64 段， 覆盖同一宽带用户的 IPv6 分配；完整 IPv6 超出 Analytics Engine 的 32 字节 blob 上限，必须压缩）  前置依赖：public.is_admin()（由 22-rls-admin-lock"
+        }
+      ],
+      "tables": [
+        "banned_ips"
+      ],
+      "functions": [
+        "get_banned_ips"
+      ]
+    },
+    {
+      "id": "22",
+      "file": "sql/22-rls-admin-lockdown.sql",
+      "slug": "rls-admin-lockdown",
+      "title": "RLS 管理员收紧：越权漏洞修复",
+      "date": "2026-11-04",
+      "commit": "1be3cd6",
+      "subject": "feat(open-api): API Key 用量监控与 IP 封禁",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "===================================================================== 22-rls-admin-lockdown.sql 修复越权漏洞：所有\"管理员可...\"策略原本只校验 auth.role()='authenticated'， 导致任何登录用户都能执行写操作。改为校验 app_metadata.role='admin'。  前置：管理员用户的 auth.users.app_metadata 需设置 role='admin' （通过 Auth Admin API 或 SQL: UPDATE auth.users SET app_metadata = jsonb_set(app_metadata, '{role}', '\"admin\"') WHERE email = '...';） ==================="
+        }
+      ],
+      "tables": [],
+      "functions": [
+        "is_admin"
+      ]
+    },
+    {
+      "id": "21",
+      "file": "sql/21-api-keys.sql",
+      "slug": "api-keys",
+      "title": "API Key 管理：api_keys 建表 + RLS",
+      "date": "2026-10-18",
+      "commit": "0d01ad5",
+      "subject": "feat: API Key 鉴权 + catalog-first session + 后台 API Key 管理 + 文档更新",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 21 · API Key 管理：api_keys 建表 + RLS + updated_at 触发器 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（单事务，失败整体回滚）。 "
+        },
+        {
+          "label": "背景",
+          "text": "开放 API 从「匿名调用」升级为「注册制 API Key + catalog-first」。 - 调用方必须携带 X-API-Key 头；Worker 查 api_keys 表验证 hash + status。 - 管理员在后台手动签发 Key（明文只显示一次，库内只存 SHA-256 哈希）。 - 封禁 = status 置 'banned'，配合 Worker 端 KV 缓存即时失效。  安全模型： - RLS 开启，仅 authenticated（管理员）可读写；anon 完全不可访问。 - key_hash 为 SHA-256 十六进制串（64 字符），不存明文。 - key_prefix 仅用于后台列表识别（前 8 位），不用于校验。 ========================================================================"
+        }
+      ],
+      "tables": [
+        "api_keys"
+      ],
+      "functions": [
+        "get_active_api_key_hashes",
+        "set_updated_at"
+      ]
+    },
+    {
+      "id": "20",
+      "file": "sql/20-image-backup-rpc.sql",
+      "slug": "image-backup-rpc",
+      "title": "图片灾备补全：修复 5 个公共 RPC 的备份列",
+      "date": "2026-11-26",
+      "commit": "8c1aa5f",
+      "subject": "fix(image-backup): 修复搜索RPC列失配回归，补全静态图与列表接口灾备覆盖",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 20-image-backup-rpc.sql 图片灾备补全（批次A）：修复/补全 5 个公共 RPC "
+        },
+        {
+          "label": "背景",
+          "text": "19-image-backup 给 songs/albums/artists/contributors 加了 *_backup 列后： ① search_songs / search_songs_structured 声明 RETURNS SETOF songs（表已 21 列）， 但内部 RETURN QUERY 仍是旧的 20 列显式列表 → 42804 失配，线上搜索直接报错； ② get_artist_songs / get_top_artists / get_top_contributors 的 RETURNS TABLE 显式列不含备份列，前台经 RPC 拿到的数据无法被图片源拦截器替换。  注意： ② 的三个函数是匿名 TABLE 返回类型，加列 = 改返回类型，CREATE OR REPLACE 不允许， 必须 DROP 后重建；DROP 会清掉 EXECUTE 授权，故末"
+        }
+      ],
+      "tables": [],
+      "functions": [
+        "get_artist_songs",
+        "get_top_artists",
+        "get_top_contributors",
+        "search_songs",
+        "search_songs_structured"
+      ]
+    },
+    {
+      "id": "19",
+      "file": "sql/19-image-backup.sql",
+      "slug": "image-backup",
+      "title": "全站图片灾备：7 张表新增 OSS 备份列",
+      "date": "2026-10-15",
+      "commit": "1e05d47",
+      "subject": "feat: 全站图片灾备系统——外链图片自动备份 OSS + 后台一键切换图片源",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 19-image-backup.sql 全站图片灾备：7 张表新增 8 个 OSS 备份列（随 feat 提交 1e05d47 上线）  【归档说明 2026-10-15】 本文件在 1e05d47 提交时因操作疏漏为 0 字节（DDL 当时直接在 Supabase 执行， 未入库归档）。本文件为事后据以下证据 1:1 重建，仅含可证实的加列 DDL： ① 线上库逐表只读验证（anon REST select 备份列，全部存在且返回字符串）； ② scripts/backup-images.mjs 的 TARGETS（注释明确「与 sql/19 白名单一致」）； ③ src/lib/adminApi.ts 的 IMAGE_BACKUP_C"
+        }
+      ],
+      "tables": [
+        "albums",
+        "articles",
+        "artists",
+        "contributors",
+        "friends",
+        "music_shares",
+        "songs"
+      ],
+      "functions": []
+    },
+    {
+      "id": "18",
+      "file": "sql/18-albums-cover-bilibili.sql",
+      "slug": "albums-cover-bilibili",
+      "title": "专辑封面迁移：阿里云 OSS → B站图床",
+      "date": "2026-10-15",
+      "commit": "1e05d47",
+      "subject": "feat: 全站图片灾备系统——外链图片自动备份 OSS + 后台一键切换图片源",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================ 18 · 专辑封面迁移：阿里云 OSS → B站图床（i0.hdslb.com） 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（单事务，任一失败整体回滚；幂等可重跑）。  背景（2026-10）： 25 张专辑封面由原阿里云 OSS 地址迁移到 B站开放平台图床。 仅按 id 更新 public.albums.cover 一列；name/year/initial/ description/created_at 等其他列一律不动。 歌曲卡片、歌曲详情等位置的专辑封面均为查询时实时 join albums 表取得（src/lib/api.ts 装饰字段 album_cover，无冗余 快照列），本更新提交后全站自动生效，无需"
+        }
+      ],
+      "tables": [],
+      "functions": []
+    },
+    {
+      "id": "17",
+      "file": "sql/17-music-share-profile-requests.sql",
+      "slug": "music-share-profile-requests",
+      "title": "歌曲分享投稿对齐歌词投稿：更新/清空资料动作 + 简介",
+      "date": "2026-10-13",
+      "commit": "edc9c10",
+      "subject": "feat: 投稿身份区组件化 + 播放器播放模式 + 首页分享入口",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================================ 17 · 歌曲分享投稿对齐歌词投稿：已有贡献者「更新资料 / 清空资料」动作 + 简介 ----------------------------------------------------------------------------"
+        },
+        {
+          "label": "背景",
+          "text": "歌词投稿（submissions）早已支持：选中已有贡献者后，投稿人可勾选 submitter_request_update（用本次填写全量覆盖资料）或 submitter_request_clear（清空该贡献者资料），并可携带 submitter_bio。 歌曲分享（music_shares）此前没有这三个字段，导致选了已有账号的音乐人 在投稿页填的资料会被后台忽略，前端却没有锁定，造成「每次都要填」的误导。  本迁移： music_shares 新增三列： submitter_request_update boolean NOT NULL DEFAULT false submitter_request_clear  boolean NOT NULL DEFAULT false submitter_bio            text 并把三列并入 anon 列级 INSERT 白名"
+        },
+        {
+          "label": "幂等",
+          "text": "可重复执行（IF NOT EXISTS 守卫 + 注释/授权均可重复）。 回滚： -- REVOKE INSERT(submitter_request_update, submitter_request_clear, submitter_bio) --   ON public.music_shares FROM anon; -- ALTER TABLE public.music_shares --   DROP COLUMN IF EXISTS submitter_request_update, --   DROP COLUMN IF EXISTS submitter_request_clear, --   DROP COLUMN IF EXISTS submitter_bio; ======================================================="
+        }
+      ],
+      "tables": [
+        "music_shares"
+      ],
+      "functions": []
+    },
+    {
+      "id": "16",
+      "file": "sql/16-music-share-public-contact.sql",
+      "slug": "music-share-public-contact",
+      "title": "歌曲分享投稿「联系方式是否公开」意愿字段",
+      "date": "2026-10-13",
+      "commit": "e9f24ca",
+      "subject": "feat(music): 歌曲分享批次②——三平台播放器/专辑连播/音乐人自荐卡与公开意愿",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================ 16 · 歌曲分享投稿「联系方式是否公开」意愿字段 submitter_public_contact 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（单事务，任一失败整体回滚；幂等可重跑）。  背景（2026-10）： 与歌词投稿链路对齐：投稿人在歌曲分享投稿页自行勾选是否公开联系方式， 意愿随投稿记录保存；站长审核通过且因此「新建」贡献者账号时， 系统按该意愿写入 contributors.public_contact（站长审核界面不展示此字段）。 绑定已有贡献者时不覆盖其既有公开设置；投稿人勾错可自行提交资料更新， 或由站长在贡献者管理中修改。  字段语义： * false（默认）= 不公开，联系方式仅站长在审核时可见"
+        }
+      ],
+      "tables": [
+        "music_shares"
+      ],
+      "functions": []
+    },
+    {
+      "id": "15",
+      "file": "sql/15-music-share-pin.sql",
+      "slug": "music-share-pin",
+      "title": "歌曲分享「首页推荐位」置顶字段 pinned_until",
+      "date": "2026-10-13",
+      "commit": "e9f24ca",
+      "subject": "feat(music): 歌曲分享批次②——三平台播放器/专辑连播/音乐人自荐卡与公开意愿",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================ 15 · 歌曲分享「首页推荐位」置顶字段 pinned_until 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（单事务，任一失败整体回滚；幂等可重跑）。  背景（2026-10）： 方便站长把贡献者的新歌在首页「随机推荐」卡位设置为限时推荐： * NULL = 未置顶（该位走原有随机逻辑）； * pinned_until > now() = 置顶中，多条时首页大卡每 30s 轮播； * pinned_until <= now() = 已到期，前端直接过滤掉，自动回落随机， 无需定时任务，也不删除分享本身（歌曲墙、专辑连播等一切照旧）。  安全说明（对照 12 号建表脚本的权限收口，本字段符合最小授权）： * anon "
+        }
+      ],
+      "tables": [
+        "music_shares"
+      ],
+      "functions": []
+    },
+    {
+      "id": "14",
+      "file": "sql/14-contributor-merge-music-shares.sql",
+      "slug": "contributor-merge-music-shares",
+      "title": "贡献者合并/删除纳入歌曲分享 + 推荐理由强制非空",
+      "date": "2026-10-13",
+      "commit": "e9f24ca",
+      "subject": "feat(music): 歌曲分享批次②——三平台播放器/专辑连播/音乐人自荐卡与公开意愿",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================ 14 · 贡献者合并/删除纳入歌曲分享 + 推荐理由强制非空 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（单事务，任一失败整体回滚；幂等可重跑）。  背景（2026-10）： 12 号脚本新建 music_shares（含 contributor_id → contributors(id) ON DELETE SET NULL 外键），但 11 号「贡献者合并」RPC 只置换 songs / lyric_versions / submissions 三表： * 合并时，守卫 4 会扫到 music_shares 外键引用，源账号只要有 任意一条分享（含 pending/rejected），整个合并事务回滚； * 删除贡"
+        }
+      ],
+      "tables": [
+        "contributors",
+        "music_shares"
+      ],
+      "functions": [
+        "admin_merge_contributors",
+        "tg_delete_music_shares_on_contributor_del"
+      ]
+    },
+    {
+      "id": "13",
+      "file": "sql/13-music-shares-platform-v2.sql",
+      "slug": "music-shares-platform-v2",
+      "title": "歌曲分享平台收窄为三家 + 专辑曲目快照",
+      "date": "2026-10-13",
+      "commit": "e9f24ca",
+      "subject": "feat(music): 歌曲分享批次②——三平台播放器/专辑连播/音乐人自荐卡与公开意愿",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================ 13 · 歌曲分享平台收窄为三家 + 专辑曲目快照 tracks 列 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（幂等：IF NOT EXISTS / CREATE OR REPLACE，可重跑）。  背景（2026-10）： 播放器统一改造后只保留 netease / youtube / soundcloud 三家： * 网易云：非官方 Meting 链路实时换 mp3 直链，原生 <audio> 播放； * YouTube / SoundCloud：官方 JS API 完整控制；专辑=播放列表/sets（声明制 + 人工审核）。 QQ 音乐 / 酷狗 / 酷我免登录取链实测失效，不引入； bilibili / ba"
+        }
+      ],
+      "tables": [
+        "music_shares"
+      ],
+      "functions": [
+        "check_music_share_dup"
+      ]
+    },
+    {
+      "id": "12",
+      "file": "sql/12-music-shares.sql",
+      "slug": "music-shares",
+      "title": "feat(music): 歌曲分享批次①——投稿页+9平台解析+music_shares 表",
+      "date": "2026-10-13",
+      "commit": "e9f24ca",
+      "subject": "feat(music): 歌曲分享批次①——投稿页+9平台解析+music_shares 表",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================ 12 · 歌曲分享（音乐挂件）：music_shares 建表 + RLS + 去重查重 RPC 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（幂等：IF NOT EXISTS / CREATE OR REPLACE，可重跑）。 执行后把文末「验证查询」的结果贴回核对。  设计依据：sql/12-music-shares-evolution.md（已确认方案） 库内事实核对（2026-10-11，PostgREST OpenAPI 实查）： * contributors.id 类型为 text（如 'ct_owner'），故 contributor_id 用 text 外键； * submissions / articl"
+        }
+      ],
+      "tables": [
+        "music_shares"
+      ],
+      "functions": [
+        "check_music_share_dup",
+        "music_shares_set_updated_at"
+      ]
+    },
+    {
+      "id": "11",
+      "file": "sql/11-contributor-merge.sql",
+      "slug": "contributor-merge",
+      "title": "贡献者账号合并 RPC（后台「合并账号」功能）",
+      "date": "2026-10-05",
+      "commit": "1cdf7cb",
+      "subject": "feat: 歌曲时长全链路统一 mm:ss（DurationInput 组件+洗库，删除 formatDuration）；后台新增合并贡献者账号",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================ 11 · 贡献者账号合并 RPC（后台「合并账号」功能） 执行环境：Supabase SQL Editor（PostgreSQL） 用法：整段一次性执行（函数创建 + 权限收口包在一个事务里，任一失败整体回滚）， 幂等可重跑（CREATE OR REPLACE）。事务提交后自动执行文末验证查询。  语义：① 按 p_profile 给保留账号写入逐字段挑选后的个人资料 ② 把源账号 p_source 的全部引用（songs / lyric_versions / submissions 三张表的 contributor_id）置换为目标账号 p_target ③ 删除源账号。 单次 RPC 调用 = 单个事务，任一环节失败整体回滚，不会半写。  p_profile 契约（"
+        }
+      ],
+      "tables": [],
+      "functions": [
+        "admin_merge_contributors"
+      ]
+    },
+    {
+      "id": "10",
+      "file": "sql/10-duration-unification.sql",
+      "slug": "duration-unification",
+      "title": "feat: 歌曲时长全链路统一 mm:ss（DurationInput 组件+洗库，删除 formatDuration）；后台新增合并贡献者账号",
+      "date": "2026-10-05",
+      "commit": "1cdf7cb",
+      "subject": "feat: 歌曲时长全链路统一 mm:ss（DurationInput 组件+洗库，删除 formatDuration）；后台新增合并贡献者账号",
+      "sections": [
+        {
+          "label": "说明",
+          "text": "============================================================ 10 · 歌曲时长统一清洗为 mm:ss（对应 10-duration-unification-evolution.md） 执行环境：Supabase SQL Editor（PostgreSQL） 用法：严格按章节顺序执行。先跑「0 → 2」做备份+预览，确认 A/B 两类结果 无误后，再跑「3 更新」，最后跑「4 校验」。全部幂等可重跑。 ============================================================"
+        }
+      ],
+      "tables": [
+        "_backup_duration_20261005"
+      ],
+      "functions": [
+        "normalize_duration"
+      ]
+    }
+  ]
+}

@@ -28,7 +28,7 @@ echo "[$(date -u +%H:%M:%S)] deploy start commit=$COMMIT"
 echo '--- 0/9 同步运维脚本 ---'
 # 仓库 deploy/server/ops/ 是唯一基线：Actions 与 auto-pull 两条路径都必须在构建前同步，
 # 否则服务器上的 alert.sh / health-check.sh 会长期停在旧版（曾导致告警邮件把 --text 当单元名）
-for f in deploy.sh alert.sh health-check.sh make-build-env.sh auto-pull.sh; do
+for f in deploy.sh alert.sh health-check.sh make-build-env.sh auto-pull.sh gen-schema-graph.sh; do
   if [ -f "$SRC/deploy/server/ops/$f" ] && ! cmp -s "$SRC/deploy/server/ops/$f" "/opt/lrcshare/ops/$f"; then
     sudo -n cp "$SRC/deploy/server/ops/$f" "/opt/lrcshare/ops/$f"
     sudo -n sed -i 's/\r$//' "/opt/lrcshare/ops/$f"
@@ -43,6 +43,11 @@ npm ci --no-audit --no-fund 2>&1 | tail -3
 echo '--- 2/9 构建环境 ---'
 sudo -n bash /opt/lrcshare/ops/make-build-env.sh prod 2>&1 | tail -2
 sudo -n chown lrcshare:lrcshare "$SRC/.env.local"
+
+echo '--- 2.5/9 数据结构快照（供 /schema 页）---'
+# 当前结构从库直读、变更历史从 sql 注释与 git 提取，均为自动生成，失败不阻断构建
+bash /opt/lrcshare/ops/gen-schema-graph.sh 2>&1 | tail -2 || echo '    结构快照失败，页面将退回上次快照'
+node scripts/gen-schema-history.mjs 2>&1 | tail -1 || true
 
 echo '--- 3/9 SSG 全量 ---'
 # 构建到独立目录：dist 是 SSR 服务正在读取的路径，原地重建会让整条构建期间（约 4 分钟）
