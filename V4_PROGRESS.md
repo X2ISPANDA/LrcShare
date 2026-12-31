@@ -1735,3 +1735,26 @@ E2E 清单结果：
 - 生产 anon key 仍在浏览器里（前台公开只读，RLS 保护），本次未动；若要求「浏览器完全不出现数据库密钥」，需把所有公开读也搬到服务端/SSR，属另一独立工程。
 
 **文档**：`运维手册.md` 6.1（`INTERNAL_ADMIN_TOKEN`）、10.2（后台数据读写 + 用量查询两行唯一实现）；`src/data/changelog.ts` + `CHANGELOG.md`（changelog:sync）。
+
+---
+
+### 2026-12-31 · F1（P0）后台数据代理 RPC 白名单补歌词行函数
+
+**来源**：只读全站审核发现的 P0 缺陷（交接说明 `.trae/交接说明-V4审核修复方案-2026-12-31.md` F1）。
+
+**根因**：`netlify/functions/admin-data.mjs` 的 `RPCS` 白名单只登记了 4 个函数，漏掉 `save_lyric_lines` / `rebuild_song_lyric_lines`。这两个函数不在后台页面里直接调 `adminDb.rpc()`，而是由 `src/lib/lyricLines.ts` 的 `client` 参数（`saveLyricLines` / `rebuildLyricLines`）带进后台客户端，之前的白名单核对按「页面里出现过的 rpc 调用」整理，因此漏采。
+
+**影响**：后台歌曲编辑保存行表、编辑 lrc_text 后重拆行、以及新增歌曲失败回滚，全部返回 400「后台不允许调用该函数」——保存链断在最后一步。服务端发布链不受影响（`submission-publish.mjs` 直调 `supabaseRest`）。
+
+**改动**：`admin-data.mjs` 白名单补两个函数名（含注释说明它们经 `lyricLines.ts` 间接调用，避免下次再漏）。
+
+**验证**
+- `node --check` 通过；静态比对「后台可达 RPC 名」与白名单：missing none / extra none。
+- 生产库确认函数签名：`save_lyric_lines(p_song_id, p_version_id DEFAULT NULL, p_rows DEFAULT '[]', p_langs DEFAULT '{}')`、`rebuild_song_lyric_lines(p_song_id, p_version_id DEFAULT NULL)`，与前端调用参数一致。
+- service_role 实测（用不存在的歌曲 ID，属空操作）：`rebuild_song_lyric_lines` → 200 返回 0；`save_lyric_lines` → 204；不存在的函数名 → 404 `PGRST202`（证明区分有效）。
+
+**未覆盖**：站长会话下的真实保存（本窗口无口令）。风险：若库端函数本身有业务错误，会在保存时透传给页面，属预期。
+
+**文档**：`src/data/changelog.ts` + `CHANGELOG.md`（changelog:sync）；本节。
+
+**未提交、未部署。**

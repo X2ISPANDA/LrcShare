@@ -56,12 +56,20 @@ const TABLES = new Set([
   'submissions',
 ])
 
-/** 允许后台调用的库端函数（与 src 里 adminApi.rpcPage / 后台页面实际调用一致） */
+/**
+ * 允许后台调用的库端函数（与 src 里 adminApi.rpcPage / 后台页面实际调用一致）。
+ * 注意 save_lyric_lines / rebuild_song_lyric_lines 不直接在页面里调，而是经
+ * src/lib/lyricLines.ts 的 client 参数传入 adminDb 后触发（后台歌曲编辑保存行表、
+ * 编辑 lrc_text 后重拆行）；漏登记会让「保存歌曲」整条路径 400，且错误文案是
+ * 「后台不允许调用该函数」，很容易误判成权限问题。
+ */
 const RPCS = new Set([
   'admin_search_songs',
   'admin_search_songs_count',
   'recompute_artist_types',
+  'rebuild_song_lyric_lines',
   'resolve_lyric_doubt',
+  'save_lyric_lines',
 ])
 
 /** 过滤算子白名单：只放后台真实用到的比较方式 */
