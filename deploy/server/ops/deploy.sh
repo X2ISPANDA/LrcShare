@@ -25,6 +25,23 @@ fi
 cd "$SRC"
 echo "[$(date -u +%H:%M:%S)] deploy start commit=$COMMIT"
 
+# 同 commit 去重：Actions 与自拉兜底常常对同一次推送各跑一遍，
+# 第二个进程虽然会被 flock 挡住"同时"，但前一个刚结束、后一个紧接着启动时挡不住——
+# 结果是凭空多建一个 dist-<时间戳>，再触发清理逻辑，曾把仍在服役的版本删掉造成 SSR 空窗。
+# 需要强制重跑（修构建、补产物）时用 DEPLOY_FORCE=1 bash deploy.sh <sha>。
+if [ "${DEPLOY_FORCE:-0}" != "1" ] && [ -f /opt/lrcshare/DEPLOYED_COMMIT ]; then
+  deployed_commit=$(cut -d' ' -f1 /opt/lrcshare/DEPLOYED_COMMIT 2>/dev/null || true)
+  # 前缀匹配：Actions 传完整 sha，auto-pull 传短 sha，两边要能对上
+  case "$deployed_commit" in
+    "$COMMIT"*)
+      if [ "$COMMIT" != "unknown" ] && [ -n "$COMMIT" ]; then
+        echo "    $COMMIT 已部署完成，跳过本次（需要重跑请用 DEPLOY_FORCE=1）"
+        exit 0
+      fi
+      ;;
+  esac
+fi
+
 echo '--- 0/9 同步运维脚本 ---'
 # 仓库 deploy/server/ops/ 是唯一基线：Actions 与 auto-pull 两条路径都必须在构建前同步，
 # 否则服务器上的 alert.sh / health-check.sh 会长期停在旧版（曾导致告警邮件把 --text 当单元名）
@@ -99,7 +116,16 @@ echo -n '    web='; sudo -n systemctl is-active lrcshare-web
 curl -s -o /tmp/_deploy_home.html -w '    home=%{http_code} ' --max-time 30 http://127.0.0.1:3100/
 echo "bytes=$(wc -c < /tmp/_deploy_home.html) 空态=$(grep -c '暂无艺术家' /tmp/_deploy_home.html || true)"
 
-# 只保留最近 2 个版本（含 legacy 目录），避免每次部署多占约 90MB
-ls -dt "$SRC"/dist-* 2>/dev/null | tail -n +3 | xargs -r rm -rf
+# 只保留最近 2 个版本，避免每次部署多占约 90MB。
+# 关键：必须**永远排除 dist 当前指向的那个版本**。按 mtime 取前 2 会漏掉一种情况——
+# 后建的目录 mtime 更新、排到前面，于是仍在服役的旧版本被算进 tail -n +3 删掉，
+# 而符号链接还没切换，`dist` 立刻悬空，SSR 读不到 client/index.ssr.html，全站 500
+# （2026-12-31 03:45–03:48 实测空窗 3 分钟：Actions 与自拉兜底对同一 commit 各建了一个 RELEASE）。
+current_release=$(readlink -f "$SRC/dist" 2>/dev/null || true)
+if [ -n "$current_release" ]; then
+  ls -dt "$SRC"/dist-* 2>/dev/null | grep -vxF "$current_release" | tail -n +2 | xargs -r rm -rf
+else
+  ls -dt "$SRC"/dist-* 2>/dev/null | tail -n +3 | xargs -r rm -rf
+fi
 
 echo "[$(date -u +%H:%M:%S)] deploy done"

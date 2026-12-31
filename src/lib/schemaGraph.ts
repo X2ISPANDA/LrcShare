@@ -368,6 +368,9 @@ interface SimNode {
   cx: number
   cy: number
   radius: number
+  /** 仅函数节点用：按名字长度算出来的尺寸 */
+  width?: number
+  height?: number
 }
 
 interface SimLink {
@@ -469,6 +472,12 @@ export function buildSchemaTopology(options: { includeFunctions: boolean }): Sch
     ? schemaGraph.functions.map((fn, index) => {
         const primaryTable = fn.tables.map(name => tablesByName.get(name)).find(Boolean)
         const center = primaryTable ? centerOf(resolveDomain(primaryTable).id) : { cx: 0, cy: 0 }
+        // 宽度按名字长度自适应，避免 recompute_song_search_text 这类长名被省略号吃掉；
+        // 超过上限就换两行（38 → 52 高），仍保留「角色 · N 表」副标题
+        const textWidth = fn.name.length * 6 + 26
+        const width = Math.min(220, Math.max(120, textWidth))
+        const twoLine = textWidth > 220
+        const height = twoLine ? 52 : FUNCTION_HEIGHT
         const jitter = index * 2.399
         const node: SimNode = {
           id: functionNodeIds.get(`${fn.name}(${fn.args})`)!,
@@ -477,7 +486,9 @@ export function buildSchemaTopology(options: { includeFunctions: boolean }): Sch
           y: center.cy + Math.sin(jitter) * 60,
           cx: center.cx,
           cy: center.cy + 40,
-          radius: 58,
+          radius: width / 2 + 6,
+          width,
+          height,
         }
         simNodes.push(node)
         for (const tableName of fn.tables) {
@@ -491,7 +502,7 @@ export function buildSchemaTopology(options: { includeFunctions: boolean }): Sch
             kind: 'fn',
           })
         }
-        return { fn, node }
+        return { fn, node, width, height, twoLine }
       })
     : []
 
@@ -505,8 +516,8 @@ export function buildSchemaTopology(options: { includeFunctions: boolean }): Sch
     minY = Math.min(minY, item.node.y - TABLE_HEIGHT / 2)
   }
   for (const item of functionEntries) {
-    minX = Math.min(minX, item.node.x - 70)
-    minY = Math.min(minY, item.node.y - FUNCTION_HEIGHT / 2)
+    minX = Math.min(minX, item.node.x - item.width / 2)
+    minY = Math.min(minY, item.node.y - item.height / 2)
   }
   if (!Number.isFinite(minX)) {
     minX = 0
@@ -541,13 +552,15 @@ export function buildSchemaTopology(options: { includeFunctions: boolean }): Sch
     nodes.push({
       id: item.node.id,
       type: 'function',
-      position: { x: item.node.x + offsetX - 70, y: item.node.y + offsetY - FUNCTION_HEIGHT / 2 },
+      position: { x: item.node.x + offsetX - item.width / 2, y: item.node.y + offsetY - item.height / 2 },
       data: {
         label: item.fn.name,
         signature: `${item.fn.name}(${item.fn.args})`,
         role: functionRole(item.fn),
         tables: item.fn.tables.length,
-        width: 140,
+        width: item.width,
+        height: item.height,
+        twoLine: item.twoLine,
         description: describeFunction(item.fn),
       },
       draggable: true,
@@ -573,7 +586,7 @@ export function buildSchemaTopology(options: { includeFunctions: boolean }): Sch
   let height = 0
   for (const node of nodes) {
     const nodeWidth = Number(node.data.width) || 148
-    const nodeHeight = node.type === 'table' ? TABLE_HEIGHT : FUNCTION_HEIGHT
+    const nodeHeight = Number(node.data.height) || (node.type === 'table' ? TABLE_HEIGHT : FUNCTION_HEIGHT)
     width = Math.max(width, node.position.x + nodeWidth + PADDING)
     height = Math.max(height, node.position.y + nodeHeight + PADDING)
   }

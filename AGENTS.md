@@ -219,6 +219,7 @@ npm run build            # SSG 全量（会抓数据，慢）
 | 境外站点超时、国内正常 | 查代理 7897；国内/本机/内网不通则查网络与服务 |
 | `psql: command not found` | 服务器无客户端，走 `docker exec` |
 | 重启后登录失效 | gotrue/postgrest 是 `restart=no` 手工容器 |
+| 部署刚结束那几秒全站 `SSR 渲染失败：找不到 dist/client/index.ssr.html` | 先看 `ls -dt /opt/lrcshare/app/src/dist-*` 是否只剩 1 个且 `dist` 指向它——清理脚本按 mtime 删过 live 版本（2026-12-31 已修：先 `readlink -f dist` 剔除）；同一 commit 被 Actions 与 auto-pull 各部署一次会触发这个问题，用 `DEPLOY_FORCE=1` 才重跑 |
 | 浏览器 `Failed to fetch` 但日志正常 | GoTrue CORS 不含 `apikey`，Nginx 接管 OPTIONS |
 | 提交类接口 403「请求来源不受信任」 | `AUTH_TRUSTED_ORIGINS` 不含当前 Origin：本地 vite dev 是 `17321`，本地 env 必须显式加 `http://localhost:17321,http://127.0.0.1:17321`；GET 不校验来源，所以「能读不能写」就是它 |
 | `PGRST125` | 少了 `/rest/v1` 前缀 |

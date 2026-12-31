@@ -28,7 +28,12 @@
       </template>
 
       <template #node-function="{ data }">
-        <div class="schema-node schema-node--function" :style="{ width: `${data.width}px` }" :title="data.description">
+        <div
+          class="schema-node schema-node--function"
+          :class="{ 'schema-node--two-line': data.twoLine }"
+          :style="{ width: `${data.width}px`, height: `${data.height}px` }"
+          :title="data.description"
+        >
           <span class="schema-node__title">{{ data.label }}</span>
           <span class="schema-node__meta">{{ data.role }} · {{ data.tables }} 表</span>
         </div>
@@ -204,7 +209,8 @@ function onNodesInitialized() {
 }
 
 .schema-node--function {
-  height: 38px;
+  gap: 2px;
+  min-height: 38px;
   padding: 0 8px;
   border-left-color: #d8b4fe;
   background: linear-gradient(180deg, #ffffff 0%, #fdf8ff 100%);
@@ -216,6 +222,20 @@ function onNodesInitialized() {
 
 .schema-node--function .schema-node__meta {
   font-size: 9px;
+}
+
+/* 超长函数名：允许折两行，不再从中间截断 */
+.schema-node--two-line {
+  justify-content: center;
+}
+
+.schema-node--two-line .schema-node__title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  line-height: 1.25;
+  word-break: break-all;
 }
 
 /* ===== 选中 / 淡化 ===== */

@@ -1260,3 +1260,23 @@ E2E 清单结果：
 - 力导向仍有个位数节点边界轻微重叠（碰撞按圆近似矩形框）；函数→表依赖是 `prosrc` 匹配近似，动态拼 SQL 的函数会漏判。
 - `functionDocs` 覆盖率 19/55，剩下的靠签名兜底；要提高得给 SQL 里的函数补注释。
 - 时间线里仍有 4 条脚本识别不出表/函数（数据修复 / 权限 / 配置类）。
+
+### 2026-12-31 · 部署链路三处加固（SSR 空窗 / 同 commit 重复部署）+ 函数节点宽度自适应
+
+**现象**：03:45:35–03:46:58 出现短暂 `SSR 渲染失败：找不到 /opt/lrcshare/app/src/dist/client/index.ssr.html`，03:48:44 重启后恢复。
+
+**根因**
+1. `deploy.sh` 末尾用 `ls -dt dist-* | tail -n +3` 清理旧版本，**只看 mtime、不看 `dist` 指向谁**。
+2. 同一时段有两个构建（Actions 与自拉兜底，对同一 commit 各跑一遍），后建的 `dist-20261231035118` mtime 最新被排到前面，仍在服役的旧版本被算进 `tail -n +3` 删掉；而 `dist` 符号链接要到构建完成（03:48:44）才切换 → 悬空 3 分钟 → 每个 SSR 请求 `fs.readFile` 都 ENOENT。
+3. `flock -n` 只防"同时"，防不住"前一个刚结束、后一个紧接着启动"。
+
+**修复**
+- `deploy.sh` 清理改为先 `readlink -f "$SRC/dist"` 拿到 live 目录并 `grep -vxF` 剔除，再保留最近 1 个旧版本；
+- `deploy.sh` 开头加同 commit 去重：比对 `/opt/lrcshare/DEPLOYED_COMMIT` 首字段（`case` 前缀匹配，兼容短/长 sha），相同则跳过；重跑用 `DEPLOY_FORCE=1`；
+- `deploy/web.mjs` 模板读进内存缓存 + 失败重试 3 次（200ms），部署切换瞬间不再直接 500（9/9 本来就会重启，缓存不会带旧模板跑）。
+
+**顺带**：函数节点宽度改为按名字长度自适应（`len*6+26`，钳 120–220），超过 220 的（如 `contributor_account_map_archived_20261222`）折两行、节点高 38→52，解决 `recompute_song_searc...` 这类被省略号截断的问题。
+
+**验证**：`npm run type-check` / `build:client` / `node --check deploy/web.mjs` / `bash -n deploy.sh` 通过。
+
+**未覆盖**：清理规则改动要等下一次真实部署才生效；线上仍留有一个未切换的孤儿版本目录 `dist-20261231035118`（约 90MB），下次部署会被当作"上一版本"保留，需要时可手动删。

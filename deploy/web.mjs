@@ -92,10 +92,33 @@ function contentType(filePath) {
   return MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream'
 }
 
-/** 读取客户端构建产物；缺失时直接给出可执行的修复提示，而不是 500 空响应 */
+/**
+ * 读取客户端构建产物；缺失时直接给出可执行的修复提示，而不是 500 空响应。
+ *
+ * 模板缓存 + 重试：`dist` 是指向 `dist-<时间戳>` 的符号链接，部署时用 rename 原子切换，
+ * 理论上空窗只有毫秒级；但旧版本目录若被清理脚本提前删掉，链接会短暂悬空，
+ * 此时逐请求 readFile 必然 ENOENT、整站 500。这里读进内存并重试 3 次，
+ * 部署完成后服务本来就重启（deploy.sh 的 9/9），缓存不会带着旧模板跑。
+ */
+let templateCache = null
+
+async function readTemplateWithRetry(retries = 3) {
+  for (let attempt = 0; attempt < retries; attempt += 1) {
+    try {
+      return await fs.readFile(TEMPLATE_FILE, 'utf-8')
+    } catch (error) {
+      if (attempt === retries - 1) throw error
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+  }
+  return ''
+}
+
 async function loadTemplate() {
+  if (templateCache) return templateCache
   try {
-    return await fs.readFile(TEMPLATE_FILE, 'utf-8')
+    templateCache = await readTemplateWithRetry()
+    return templateCache
   } catch {
     throw new Error(`找不到 ${TEMPLATE_FILE}，请先执行 npm run build:client`)
   }
