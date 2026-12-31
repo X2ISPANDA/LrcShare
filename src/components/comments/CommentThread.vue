@@ -2,7 +2,6 @@
   <section class="comments-section bg-white rounded-2xl shadow-sm p-4 sm:p-6">
     <div class="flex items-center justify-between gap-3 mb-4">
       <h2 class="text-lg sm:text-xl font-bold text-gray-800">评论</h2>
-      <span class="text-xs text-gray-400">登录并验证邮箱后可评论</span>
     </div>
 
     <div v-if="!authReady" class="py-8 text-center text-sm text-gray-400">正在加载评论…</div>
