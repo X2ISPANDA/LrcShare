@@ -1731,7 +1731,7 @@ E2E 清单结果：
 **未覆盖（原因 + 风险）**
 - **站长登录后的真实读写未跑通**：本机无站长口令，且 `15432/8001/9998/9101` 隧道未起，无法构造会话；`adminDb` 的前端链路（浏览器 → 代理 → service_role）只验证了「无会话被拒」，未验证「有会话成功」。风险：白名单漏表时对应页面会报「后台不允许访问该表」，需按页面报错逐个补白名单。
 - **账号页布局未做登录态视觉走查**：`/account/*` 需登录，本地无法进入。风险：sticky 侧栏与 1200px 外壳的实际观感需站长发版后目测。
-- **`INTERNAL_ADMIN_TOKEN` 尚未写入生产 `/etc/lrcshare/api.env`**：未配置时封禁 Key/IP 的「立即生效」返回 501 并提示，实际要等 1h TTL。需补键并重启 `lrcshare-api` 才生效（本文件不记录值）。
+- **`INTERNAL_ADMIN_TOKEN` 已在生产配置**（2026-12-31 补写 `/etc/lrcshare/api.env` + `api.env.prod`，长度 64 hex，值不记录；重启 `lrcshare-api` 后实测：带令牌 `POST /internal/refresh-ips` → 200、带令牌 `POST /internal/usage` → 200、不带令牌 → 401）。
 - 生产 anon key 仍在浏览器里（前台公开只读，RLS 保护），本次未动；若要求「浏览器完全不出现数据库密钥」，需把所有公开读也搬到服务端/SSR，属另一独立工程。
 
 **文档**：`运维手册.md` 6.1（`INTERNAL_ADMIN_TOKEN`）、10.2（后台数据读写 + 用量查询两行唯一实现）；`src/data/changelog.ts` + `CHANGELOG.md`（changelog:sync）。
