@@ -1400,3 +1400,13 @@ E2E 清单结果：
 **教训（已写入运维手册 4.1）**
 - 判断"前端改动是否生效"必须先看源站文件是否存在、再看 CF 缓存，不能只看"部署成功"。
 - CF 缓存本身必须开（静态资源带 content hash 时天然不误伤）；本次是"缓存把 404 盖住了"，属源站发布缺失。
+
+**执行结果（2026-12-31 07:03 部署 0845292）**
+- `prod/assets/` 里 `index.ssr-*.js` 数量从 0 → 1；公网 `GET /assets/index.ssr-B9w_c93c.js` = 200 `application/javascript` 192975 B；`SchemaView-BZZGj2aT.js` = 200 / 327878 B，内容含 `style:S(f.value?{maxHeight:...})` 与 `Math.max(420`（新逻辑已到浏览器）。
+- 已用 Cloudflare API `purge_everything` 清理 zone `lrcshare.com`（success=true），之后再无旧 JS 命中。
+- 线上 `/schema` 实测（真实窗口 1456×913）：`aside` inline `max-height: 704px`、内部可滚动、左右栏 bottom 均 1063.4（差 0）；长名表节点 `contributor_account_map_archived_20261222` 渲染宽 220px（含 zoom 0.72 后屏幕 158.4px）、文字无溢出。
+- 设备仿真 1280×640：`canvasH 440`、`max-height: 464px`、左右 bottom 均 823.4（差 0）。
+
+**遗留建议（未执行）**
+- 在部署脚本末尾接入自动 purge（把 CF Token 放进服务器 env，如 `/etc/lrcshare/cf.env`，值不入库），避免每次改完靠手动清缓存。
+- Cloudflare Cache Rules 建议：`/assets/*` 长缓存 + immutable（文件名带 hash），HTML 走 no-store 或极短 TTL，从根上避免"新 HTML 配旧 JS"。
