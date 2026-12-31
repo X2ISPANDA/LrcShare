@@ -1260,7 +1260,15 @@ CREATE OR REPLACE FUNCTION public.get_public_contributor(p_id text)
 AS $function$
   SELECT u.id,
          u.name,
-         u.image AS avatar,
+         COALESCE(
+           NULLIF(u.image, ''),
+           CASE
+             WHEN u.qq_number ~ '^[0-9]{5,12}$'
+               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || u.qq_number || '&s=100'
+             WHEN lower(u.email) ~ '^[0-9]{5,12}@qq\.com$'
+               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || split_part(lower(u.email), '@', 1) || '&s=100'
+           END
+         ) AS avatar,
          u.avatar_backup,
          COALESCE(u.bio, '') AS bio,
          u.public_bio,
@@ -1302,7 +1310,15 @@ CREATE OR REPLACE FUNCTION public.get_public_contributor_profiles(ids text[])
 AS $function$
   SELECT u.id,
          u.name,
-         u.image AS avatar,
+         COALESCE(
+           NULLIF(u.image, ''),
+           CASE
+             WHEN u.qq_number ~ '^[0-9]{5,12}$'
+               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || u.qq_number || '&s=100'
+             WHEN lower(u.email) ~ '^[0-9]{5,12}@qq\.com$'
+               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || split_part(lower(u.email), '@', 1) || '&s=100'
+           END
+         ) AS avatar,
          u.avatar_backup,
          u.tags,
          u.public_contact,
@@ -1342,7 +1358,15 @@ AS $function$
   )
   SELECT u.id,
          u.name,
-         u.image AS avatar,
+         COALESCE(
+           NULLIF(u.image, ''),
+           CASE
+             WHEN u.qq_number ~ '^[0-9]{5,12}$'
+               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || u.qq_number || '&s=100'
+             WHEN lower(u.email) ~ '^[0-9]{5,12}@qq\.com$'
+               THEN 'https://q1.qlogo.cn/g?b=qq&nk=' || split_part(lower(u.email), '@', 1) || '&s=100'
+           END
+         ) AS avatar,
          u.avatar_backup,
          COALESCE(u.bio, '') AS bio,
          u.public_bio,
