@@ -678,7 +678,7 @@
           v-model="fillAlbum"
           filterable
           allow-create
-          default-first-option
+          clearable
           :filter-method="filterAlbums"
           placeholder="搜索库内专辑，或输入新专辑名"
           class="w-full"
@@ -688,20 +688,21 @@
         <!-- 批量覆盖只设关联；单行 = 换绑走上方选择，该行专辑卡片（封面即头像）点击编辑专辑信息，与艺术家「点头像编辑」同套交互 -->
         <div v-if="isFillAll" class="text-xs text-gray-400 mt-2">批量覆盖只设置专辑关联；需编辑专辑封面/年份/简介，请先应用到行，再单行打开本弹窗点击专辑卡片编辑。</div>
         <button
-          v-else-if="fillRowSd?.album"
+          v-else-if="fillAlbumPreview.name"
           type="button"
           class="w-full mt-2 flex items-center gap-2 p-1.5 rounded-lg border border-gray-200 hover:border-pink-300 hover:bg-pink-50/50 transition text-left"
           @click="editRowAlbumInfo"
         >
-          <img v-if="albumCoverOf(fillRowSd)" :src="albumCoverOf(fillRowSd)" class="w-8 h-8 rounded object-cover flex-shrink-0" />
+          <img v-if="fillAlbumPreview.cover" :src="fillAlbumPreview.cover" class="w-8 h-8 rounded object-cover flex-shrink-0" />
           <span v-else class="w-8 h-8 rounded bg-gray-200 text-gray-500 flex items-center justify-center flex-shrink-0 text-sm">💿</span>
           <span class="min-w-0 flex-1">
-            <span class="block text-xs text-gray-700 truncate">{{ fillRowSd.album }}</span>
-            <span class="block text-[11px] text-gray-400">点击{{ fillRowSd.album_id ? '查看 / 更新专辑信息（保存即写回库）' : '补全专辑信息（保存即入库）' }}（封面 / 年份 / 简介）</span>
+            <span class="block text-xs text-gray-700 truncate">{{ fillAlbumPreview.name }}</span>
+            <span class="block text-[11px] text-gray-400">点击{{ fillAlbumPreview.bound ? '查看 / 更新专辑信息（保存即写回库）' : '补全专辑信息（保存即入库）' }}（封面 / 年份 / 简介）</span>
           </span>
-          <el-tag v-if="fillRowSd.album_id" size="small" type="success" class="shrink-0">已关联</el-tag>
+          <el-tag v-if="fillAlbumPreview.bound" size="small" type="success" class="shrink-0">已关联</el-tag>
           <el-tag v-else size="small" type="warning" class="shrink-0">新建</el-tag>
         </button>
+        <div v-else class="text-xs text-gray-400 mt-2">专辑不能为空：请点选库内专辑，或直接输入新专辑名。</div>
       </template>
       <el-select v-else-if="fillKey === 'genres'" v-model="fillGenres" multiple filterable allow-create clearable default-first-option placeholder="选择或输入风格标签" class="w-full">
         <el-option v-for="g in GENRE_OPTIONS" :key="g" :label="g" :value="g" />
@@ -2325,10 +2326,14 @@ function openBatchAlbumDialog(rowIndex: number) {
   batchAlbumRowIndex.value = rowIndex
   showBatchAlbum.value = true
 }
-/** 单行专辑填充弹窗内的专辑卡片点击入口：关掉本弹窗，转开该行 AlbumInfoDialog */
+/** 单行专辑填充弹窗内的专辑卡片点击入口：先把框里的专辑名落到该行（改名即换绑/新建），再转开该行 AlbumInfoDialog */
 function editRowAlbumInfo() {
   if (fillRowIndex.value < 0) return
   const idx = fillRowIndex.value
+  const row = batchRows.value[idx]
+  if (row && String(fillAlbum.value || '').trim() !== String(row.sd.album_id || row.sd.album || '').trim()) {
+    applyAlbumToRow(row.sd, fillAlbum.value, true)
+  }
   showFill.value = false
   openBatchAlbumDialog(idx)
 }
@@ -2352,6 +2357,39 @@ const isFillAll = computed(() => fillRowIndex.value < 0)
 /** 单行填充的行数据：专辑卡片展示该行当前专辑（封面即头像，点击编辑专辑信息） */
 const fillRowSd = computed(() => (fillRowIndex.value >= 0 ? batchRows.value[fillRowIndex.value]?.sd : null))
 
+/**
+ * 专辑框的实时预览：框里是库内专辑 id 就显示那张（已关联）；
+ * 是手输的名字就按「新建」显示，避免「框里已是新名字、卡片还挂着旧专辑已关联」的矛盾画面。
+ */
+const fillAlbumPreview = computed(() => {
+  const raw = String(fillAlbum.value || '').trim()
+  if (!raw) return { name: '', bound: null as (typeof albums.value)[number] | null, cover: '' }
+  const hit = albums.value.find(a => a.id === raw) || null
+  if (hit) return { name: hit.name, bound: hit, cover: hit.cover || albumCoverOf(fillRowSd.value) || '' }
+  const sameAsRow = String(fillRowSd.value?.album || '').trim() === raw
+  return { name: raw, bound: null as (typeof albums.value)[number] | null, cover: sameAsRow ? (albumCoverOf(fillRowSd.value) || '') : '' }
+})
+
+/**
+ * 专辑单值覆盖（专辑只允许一项，与艺术家的多选增删不同）：
+ * 命中库内专辑 → 绑定该 id；否则按输入名视为新建专辑（解绑原有 album_id）。
+ * 空值由调用方拦截，这里不处理「清空」。
+ */
+function applyAlbumToRow(sd: any, raw: string, prefillFromLibrary: boolean) {
+  const value = String(raw || '').trim()
+  const hit = albums.value.find(a => a.id === value) || null
+  sd.album_id = hit ? hit.id : null
+  sd.album = hit ? hit.name : value
+  // 换绑到库内专辑 → 预填库内封面/年份/简介/专辑艺术家（与单曲审核 openReview 同规则：
+  // 库内值优先，投稿自带值仅库内为空时作默认；否则发布沿用分支会用行内空值覆盖库内简介）
+  if (hit && prefillFromLibrary) {
+    sd.album_cover = hit.cover || sd.album_cover || ''
+    sd.year = hit.year ? String(hit.year) : (sd.year || '')
+    sd.album_desc = hit.description || sd.album_desc || ''
+    if (hit.artist_ids?.length) sd.album_artists = albumArtistTags(hit.artist_ids)
+  }
+}
+
 function applyFill() {
   const key = fillKey.value
   const isArtistCol = ['artists', 'album_artists', 'lyricist_arr', 'composer_arr', 'arranger_arr'].includes(key)
@@ -2373,17 +2411,7 @@ function applyFill() {
       // 逐行深拷贝，避免多行共享同一 tag 对象（发布时回填 ID/_new 会互相串）
       r.sd[key] = JSON.parse(JSON.stringify(fillArtists.value))
     } else if (key === 'album') {
-      const hit = albums.value.find(a => a.id === fillAlbum.value)
-      r.sd.album_id = hit ? hit.id : null
-      r.sd.album = hit ? hit.name : fillAlbum.value.trim()
-      // 单行换绑到库内专辑 → 预填库内封面/年份/简介/专辑艺术家（与单曲审核 openReview 同规则：
-      // 库内值优先，投稿自带值仅库内为空时作默认；否则发布沿用分支会用行内空值覆盖库内简介）
-      if (hit && !isFillAll.value) {
-        r.sd.album_cover = hit.cover || r.sd.album_cover || ''
-        r.sd.year = hit.year ? String(hit.year) : (r.sd.year || '')
-        r.sd.album_desc = hit.description || r.sd.album_desc || ''
-        if (hit.artist_ids?.length) r.sd.album_artists = albumArtistTags(hit.artist_ids)
-      }
+      applyAlbumToRow(r.sd, fillAlbum.value, !isFillAll.value)
     } else if (key === 'genres') {
       r.sd.genres = [...fillGenres.value]
     } else {

@@ -2023,6 +2023,25 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 - 「作者本人彻底删除自己的版本」（`purgeSubmission`）与会话级越权分支：本次只跑了后台撤回与作者软删/恢复；彻底删除走同一 `countSongVersions` 判定，但没跑真实请求。
 - 停用账号（F9）、开放 API 配额（F8）等与服务端代理相关的分支仍未端到端。
 
+### 2027-01-01 · 后台批量审核「专辑」字段行为理顺（用户报「改名像覆盖原专辑、逻辑混乱」）
+
+**用户要的语义（拍板）**：专辑按单值处理——改名字/点选就是换掉当前这张（覆盖），空值不许保存；不做同名自动复用（投稿端用户自己选绑定，未绑定即不重名）。
+
+**实测根因**（`src/views/admin/SubmissionsView.vue` 批量审核填充弹窗）：
+1. 专辑 `el-select` 无 `clearable` → 不能清空重输；
+2. 开了 `default-first-option` → 输入名字按回车会**选中过滤出的第一张已有专辑**，这就是「随便输个名字按确定像是把原专辑改名覆盖了」的来源；
+3. 下方专辑卡片读的是该行**保存前**的旧值（`fillRowSd`），输入新名字后仍显示旧的「已关联」，画面自相矛盾。
+4. 服务端 `resolveAlbumForSong` 在 `album_id` 存在时只 PATCH `cover/year/description`，**从不 PATCH `albums.name`**——所以「覆盖原专辑名字」从未发生（生产库实测 `alb_jingye_001` 仍叫 `184`，库里没有「测试啊」）。
+
+**改了什么**（仅前端这一个弹窗）：
+- 专辑下拉加 `clearable`、去掉 `default-first-option`；
+- 新增 `fillAlbumPreview` computed：框里是 id → 显示该专辑「已关联」，是手输名字 → 显示「新建」并用输入名，封面仅在同名沿用行内值；
+- 抽出 `applyAlbumToRow(sd, raw, prefillFromLibrary)` 作为专辑单值覆盖的唯一实现（命中 id 则绑 id，否则解绑并按名字新建），`applyFill` 与卡片点击入口共用；
+- `editRowAlbumInfo()` 先把框里名字落到该行再打开专辑信息弹窗，避免「新名字 + 旧专辑信息」错配；
+- 保留空值拦截（专辑不能为空），清空后给提示文案。
+
+**验证**：`npm run type-check` 通过（vue-tsc 含模板编译）。**未覆盖**：真实后台点选/回车/叉掉的浏览器交互未跑（批量审核页涉及生产待审数据，避免误保存），需用户在后台亲自验一遍。
+
 ### 2027-01-01 · 图片灾备端点写错（用户报「1 张图片灾备失败：artists.avatar（method not allowed）」）
 
 **根因**：`deploy/server/ops/make-build-env.sh` 写 `VITE_IMAGE_BACKUP_URL=$BASE`（prod 的 `BASE=https://lrcshare.com`，缺路径），`src/lib/adminApi.ts#backupImageUrl` 又直接 fetch 该变量 → POST 打到站点根路径。
