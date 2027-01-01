@@ -88,6 +88,7 @@ GET /v1/artist/:id/songs
         "artists": [{ "id": "art_xxx", "name": "歌手" }],
         "album": { "id": "alb_xxx", "name": "专辑名", "year": "2024", "cover": "https://...", "artists": [{ "id": "art_xxx", "name": "专辑艺术家" }] },
         "genres": ["Hip-Hop"],
+        "duration": 198500,
         "roles": ["singer", "composer"]
       }
     ]

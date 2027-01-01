@@ -301,6 +301,7 @@ import type { Artist } from '@/lib/types'
 import ArtistTagInput from '@/components/submit/ArtistTagInput.vue'
 import AlbumPicker from '@/components/AlbumPicker.vue'
 import DurationInput from '@/components/common/DurationInput.vue'
+import { extractLrcLength } from '@/lib/lyricLines'
 import BatchSubmitPanel from '@/components/submit/BatchSubmitPanel.vue'
 import VersionSubmitPanel from '@/components/submit/VersionSubmitPanel.vue'
 import type { AlbumWithArtists } from '@/lib/types'
@@ -373,6 +374,11 @@ function parseLyrics(silent = false) {
   if (!raw) {
     if (!silent) ElMessage.warning('请先粘贴歌词内容')
     return
+  }
+  // 歌词自带 [length:03:18.500] 时自动带出时长（只在时长框为空时填，不覆盖用户手填）
+  if (!song.duration.trim()) {
+    const lrcLength = extractLrcLength(raw)
+    if (lrcLength) song.duration = lrcLength
   }
   // 自动识别格式（TTML → 转 LRC 后拆分）；解析实现与修改弹框共用 songPayload
   const parsed = parseLyricVersions(raw, hasRoman.value)

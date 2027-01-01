@@ -133,7 +133,8 @@ curl -H "X-API-Key: $LS_API_KEY" -H "X-LrcShare-Session: $LS_SESSION" "https://a
         "title": "歌名",
         "artists": [{ "id": "art_a", "name": "歌手A" }, { "id": "art_b", "name": "歌手B" }],
         "album": { "id": "alb_xxx", "name": "专辑名", "year": "2024", "cover": "https://...", "artists": [{ "id": "art_a", "name": "歌手A" }] },
-        "genres": ["Hip-Hop", "Trap"]
+        "genres": ["Hip-Hop", "Trap"],
+        "duration": 198500
       }
     ]
   }

@@ -163,10 +163,12 @@ async function decorateSongRows(rows: any[]): Promise<SongWithNames[]> {
 }
 
 /**
- * 时长格式说明（2026-10-05 起）：
- * 全库（songs.duration / submissions.song_data.duration）统一为 mm:ss 文本
- * （如 03:30），空值为 null；输入统一走 DurationInput 组件。
- * 展示处直接输出原值，不再需要任何运行时格式化（原 formatDuration 已删除）。
+ * 时长格式说明：
+ * 全库（songs.duration / submissions.song_data.duration）合法形态只有两种：
+ * `mm:ss`（如 03:30）与 `mm:ss.xxx`（毫秒三位，如 03:18.500），空值为 null。
+ * 毫秒精度来自 LRC 的 `[length:]`（现代工具默认三位毫秒），历史数据多为 mm:ss。
+ * 输入统一走 DurationInput 组件（分/秒必填、毫秒可选）；展示处直接输出原值（「有就显、没有就省」，原 formatDuration 已删除）。
+ * 开放 API 对外输出整数毫秒（cloudflare/open-api.js#durationMsOf），与本字段形态不同。
  */
 
 export const api = {

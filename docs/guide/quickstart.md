@@ -109,7 +109,7 @@ const res = await fetch('https://api.lrcshare.com/v1/search?keyword=紫', {
   headers: { 'X-API-Key': API_KEY, 'X-LrcShare-Session': sessionToken }
 })
 const { data } = await res.json()
-console.log(data.items) // 轻量列表：[{ id, title, artists, album, genres }]
+console.log(data.items) // 轻量列表：[{ id, title, artists, album, genres, duration }]
 
 // ③ 取详情
 const detail = await fetch(`https://api.lrcshare.com/v1/song/${data.items[0].id}`, {

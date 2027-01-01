@@ -2531,6 +2531,36 @@ sudo python3 /tmp/verify-compose-drift.py auth    # 差异总数: 0
 - 线上验收：`/v1/song/s_gai_002?lyric_version_id=lv_e6ed3a87d58e&lyric_lines=1` → 200、`comment=本歌词来自于:洺南@lrcshare.com`、`lyric_versions=1`、`zh|original|60` 行；不传参数 → `comment=X2ISPANDA`（主版本）；不存在的版本 → 404；站点首页 200；`rpc/admin_search_songs('超社会','ct_owner')` → 200 且命中 `s_gai_002`；`_count('', 'ct_owner')` → 404（与明细一致）；旧单参调用仍 200（线上旧前端兼容）。
 - **仍未覆盖**：后台「只看含我的歌词版本」开关未在浏览器里点过（需站长登录，用户已确认可接受）；`schema-graph.json` 本次部署自动生成时跑在 `sql/60` 之前，快照里仍是旧签名（`p_q text`），已手工重跑 `gen-schema-graph.sh` 修正源码侧文件（68415 bytes，含 `p_q text, p_lyric_contributor text`），但 `dist` 已构建完毕，`/schema` 页要等下次部署重建才显示新签名（不影响库与后台功能）。
 
+---
+
+## 2027-01-01 · 时长支持毫秒三位 + 投稿导入 LRC `[length:]` 自动填时长 + 开放 API 输出 `duration`
+
+**背景**：LRC 的现代导出工具（歌词滚动姬 lrc-maker）默认就是三位毫秒，`[length:]` 也常是毫秒级；而本站 `songs.duration` 历史统一为 `mm:ss`，且 `normalize_duration()` 规则 3 明写「小数点起视为毫秒整段丢弃」。用户要求：导入 LRC 时自动读取 `[length:]` 写入时长，并把时长升到三位毫秒；API 输出「有毫秒就拿毫秒」。
+
+**取证（lrc-maker 源码，2027-01-01 实读）**：
+- 解析：`@lrc-maker/lrc-parser@0.1.17` 的 `timeTag = /\[\s*(\d{1,3}):(\d{1,2}(?:[:.]\d{1,3})?)\s*]/g`，秒位小数 1–3 位都收，`parseFloat(rTimeTag[2].replace(":", "."))` → 冒号当小数点（`[00:12:345]` 也认）；
+- 序列化：`stringify` 用 `Intl.NumberFormat` 的 `fixed` 位小数输出，`usePref.ts` 初始 `fixed: 3`（偏好里 0/1/2/3 可选）；
+- `[length:]` 不是它自动生成（`editor.tsx` 信息框只有 ti/ar/al，`audio.tsx` 只显示 duration 不回写），但解析时任何 `[key: value]` 都进 `info` Map、导出时原样拼回——毫秒级 length 进出一致，不会被砍到秒。
+
+**改动**：
+- [lyricLines.ts](file:///d:/X2/lrcshare-v3/src/lib/lyricLines.ts)：新增 `extractLrcLength(lrc)`（唯一解析实现）。兼容 `mm:ss`、`mm:ss.x/.xx/.xxx`、`[mm:ss:xxx]`、冒号后空格、大小写、全角数字/冒号/点、行首 BOM；小数按**数值**解释（`.5` = 500ms，不是 5ms）；毫秒为 0 时输出 `mm:ss`（「有就显、没有就省」）；秒 > 59、纯毫秒、多段杂格式一律 `''`；三段带冒号的 `1:03:18` 按「分:秒.毫秒」解释（= `01:03.180`，与 lrc-maker 的 parseFloat 行为一致，不按 时:分:秒）。
+- 三处回填（均只在时长框为空时填，不覆盖手填）：[SubmitView.vue](file:///d:/X2/lrcshare-v3/src/views/SubmitView.vue) 的 `parseLyrics`（粘贴后 600ms 防抖触发）、[BatchSubmitPanel.vue](file:///d:/X2/lrcshare-v3/src/components/submit/BatchSubmitPanel.vue) 的 `pushRow`（逐首上传即预填）、[ModifyPublishedDialog.vue](file:///d:/X2/lrcshare-v3/src/components/account/ModifyPublishedDialog.vue) 的 `parseLyrics`。
+- [DurationInput.vue](file:///d:/X2/lrcshare-v3/src/components/common/DurationInput.vue)：加第三个毫秒框。分/秒都空时毫秒框 `disabled`，清空分秒连带清空毫秒 → 物理上不存在「只填毫秒」；对外只输出 `''` / `mm:ss` / `mm:ss.xxx`；回填正则放宽为 `^(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?$`，历史 `mm:ss` 照旧。
+- `sql/61-duration-millisecond.sql`（新增）：重写 `normalize_duration()`，规则 3 从「小数点起丢弃」改为「保留 1–3 位小数并补齐 3 位毫秒」，毫秒 0 时返回 `mm:ss`；签名不变、幂等，附 8 条自检 SELECT。同步 `db/schema.sql` 基线；`db/grants.sql` 无需改（签名未变）。
+- 开放 API（[open-api.js](file:///d:/X2/lrcshare-v3/cloudflare/open-api.js)）：新增 `durationMsOf()`，**对外统一输出整数毫秒**（`03:18.500` → `198500`、`03:18` → `198000`、空/脏值 → `null`）。列表/搜索/详情/专辑曲目/艺术家作品全部带 `duration`；5 处 SELECT 补列（`SONG_SUMMARY_SELECT`、`SONG_DETAIL_SELECT`、`ALBUM_TRACK_SELECT`、`search_songs` / `search_songs_structured` 的内联 select）。不给字符串：Lyrico 的 `Lyrico.score` 拿 `"03:18.500"` 会 `Number()` 成 `NaN`，而 `netease`/`kuwo`/`apple` 等源的 `duration` 都是毫秒整数。
+- 文档：`docs/api/objects.md`（Song 摘要表加 `duration` = TLEN/LENGTH）、`docs/api/song.md`（两处示例 + 字段表）、`docs/api/search.md`、`docs/api/artists.md`、`docs/api/albums.md`、`docs/guide/quickstart.md` 示例同步；`src/lib/api.ts` 的时长口径注释重写。
+
+**验证**：
+- `npm run type-check` 通过；`node --check cloudflare/open-api.js` 通过；`npm run build:client` 通过（exit 0）。
+- `extractLrcLength` 25 条用例全通过（从真实源码抽取执行）：基本/短分钟/1-3 位小数/冒号小数/空格/大小写/全角数字/全角点/`.000`/秒 60/字母/三段冒号/纯毫秒/空标签/多行取中/meta 行/BOM/前后空格/`123:59`/`00:00`/尾部垃圾。
+- `durationMsOf` 14 条用例全通过：`03:18`→198000、`03:18.500`→198500、`03:18.05`→198050、`00:00`→0、空/null→null、`03:60`→null、`198500`→null、4 位小数→null。
+
+**未覆盖 / 风险**：
+- `sql/61` 未在生产执行（红线不碰生产），`normalize_duration` 的 8 条自检 SQL 未实跑（本地无 psql），部署时须带 `ON_ERROR_STOP=1` 并核对自检结果。
+- 开放 API 的 `duration` 未对真实库实测（需隧道 + CF env）；两个搜索 RPC 的 `select` 是否接受新列，仅按 `RETURNS SETOF songs`（`db/schema.sql:2037`、`2125`）静态核对，未在线请求验证。
+- `DurationInput` 三分框在后台 3 个 small 表格（`SubmissionsView` ×3、`BatchSubmitPanel`、`SongFormDialog`）的实际宽度未在浏览器里看过，列宽可能偏挤，需真机确认后必要时调列宽。
+- 插件侧 `lyrico-plugin` 未动：`source.js` 的 `duration: song.duration` 现在能拿到毫秒整数（此前一直是 `undefined`），无需改代码即生效。
+
 
 
 

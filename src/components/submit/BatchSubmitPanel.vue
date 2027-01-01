@@ -197,7 +197,7 @@
  * 流程与单曲投稿共享提交人信息（昵称/邮箱等由父组件管理）：
  * ① 预设本批公共字段（大部分歌曲相同的默认值：歌手/专辑/年份/专辑艺术家/词曲编）——不做任何自动绑定 ID，
  *    库内艺术家由用户手选产生 ID，新建的留空由审核创建；
- * ② 上传 LRC/ZIP，仅解析 [ti:] 作歌名（无则文件名），其余标签一律不读；
+ * ② 上传 LRC/ZIP，解析 [ti:] 作歌名（无则文件名）与 [length:] 作时长（无则留空待填），其余标签一律不读；
  * ③ 列表逐行确认：歌名/曲目号/时长行内改；▶ 展开可改歌词 + 覆盖该首的歌手/专辑等（覆盖值非空才生效，
  *    与公共信息不同的单曲不用分批，就地覆盖即可）；
  * ④ 逐首调 onSubmit(songData)（父组件包装 submitSubmissionV2 + 用户信息），失败继续，结束汇总。
@@ -207,7 +207,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { unzipSync } from 'fflate'
 import ArtistTagInput from './ArtistTagInput.vue'
 import DurationInput from '@/components/common/DurationInput.vue'
-import { splitLrcToVersions, rowsToLrcText, parseLrcToRows, composeMixedLrc } from '@/lib/lyricLines'
+import { splitLrcToVersions, rowsToLrcText, parseLrcToRows, composeMixedLrc, extractLrcLength } from '@/lib/lyricLines'
 import LyricVersionsEditor, { type LyricVersionForm } from '@/components/common/LyricVersionsEditor.vue'
 import { VALIDATION_ABORT } from '@/lib/constants'
 import type { Artist, AlbumWithArtists } from '@/lib/types'
@@ -330,7 +330,8 @@ function decodeLrc(bytes: Uint8Array): string {
   }
 }
 
-/** 歌名只取 [ti:] 标签；无则用文件名（去扩展名）。其余 al/ar 等标签一律不解析——公共字段以用户预设为准 */
+/** 歌名只取 [ti:] 标签；无则用文件名（去扩展名）。其他标签（al/ar 等）一律不解析——公共字段以用户预设为准。
+ *  时长单列处理：歌词自带 [length:] 时预填（仅新建行时填，之后用户改过不会被覆盖）。 */
 function extractTitle(text: string, fileName: string): string {
   const m = text.match(/^\s*\[ti:(.+?)\]/m)
   return (m ? m[1] : fileName.replace(/\.lrc$/i, '')).trim()
@@ -345,7 +346,7 @@ function pushRow(lrcText: string, fileName: string) {
     uid: ++uidSeed,
     title: extractTitle(text, fileName),
     track: '',
-    duration: '',
+    duration: extractLrcLength(text),
     lrcText: text,
     fileName,
     versions: vers.map(v => ({ lang: v.lang, kind: v.kind, lrc: rowsToLrcText(v.rows, 'enhanced') })),

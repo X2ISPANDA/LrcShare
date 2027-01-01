@@ -15,6 +15,7 @@
 | `artists` | `{id, name}[]` | TPE1 | ARTIST | 演唱者列表，多艺人合作曲返回多项，写入标签时自行拼接 |
 | `album` | `{id, name, year, cover, artists}` \| null | TALB | ALBUM | 所属专辑（单曲专辑也是专辑）；`cover` 为专辑封面，全站唯一封面来源；`artists` 为专辑艺术家（TPE2 / ALBUMARTIST） |
 | `genres` | string[] | TCON | GENRE | 流派标签，多风格并存，如 `["Hip-Hop", "Trap", "Boom Bap"]`，写入标签时自行拼接 |
+| `duration` | number \| null | TLEN | LENGTH | 歌曲时长，**整数毫秒**（如 `198500` 表示 3:18.500，`198000` 表示 3:18）；库内不存在或无法解析时为 `null`。库内存的是 `mm:ss` / `mm:ss.xxx` 文本，API 统一换算成毫秒，消费方直接当毫秒用，不要再自己解析字符串 |
 
 变体（特定端点额外附加的字段）：
 

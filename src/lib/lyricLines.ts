@@ -164,6 +164,56 @@ export function metaKeyOf(text: string): string {
   return m ? m[1].toLowerCase() : ''
 }
 
+/** [length:] 标签值归一：去空白、全角数字/冒号/点 → 半角（只处理标签值，不碰正文） */
+function normalizeLengthRaw(raw: string): string {
+  let v = String(raw || '')
+  for (let i = 0; i < 10; i++) {
+    v = v.replace(new RegExp(String.fromCharCode(0xff10 + i), 'g'), String(i))
+  }
+  return v
+    .replace(/[\uff1a\ufe13]/g, ':') // 全角冒号 / 竖排冒号
+    .replace(/\uff0e/g, '.') // 全角点
+    .replace(/\s+/g, '')
+}
+
+/**
+ * 从 LRC 文本里读取 `[length: ...]` 声明的歌曲时长，归一化为标准值（全项目唯一实现）。
+ *
+ * 返回口径与 DurationInput 完全一致（也是全库仅有的两种合法形态）：
+ *   - `mm:ss`      声明里没有小数，如 [length:03:18]
+ *   - `mm:ss.xxx`  声明里有小数，按「数值」补齐 3 位：
+ *                  [length:03:18.5] → 03:18.500（0.5 秒 = 500ms，不是 03:18.005）
+ *   - `''`         没有该标签 / 无法解析 / 秒 > 59 → 调用方静默忽略，不阻塞导入
+ *
+ * 兼容写法（现代导出工具的实际形态，含 lrc-maker 默认三位毫秒）：
+ *   [length:03:18] [length:3:18] [length:03:18.5] [length:03:18.50] [length:03:18.500]
+ *   [length:03:18:500]（冒号当小数点，与 lrc-maker timeTag 正则同款容错）
+ *   [length: 03:18.500]（冒号后空格）、[LENGTH:...]（大小写）、全角数字 / 冒号 / 点、行首 BOM
+ * 三段带冒号的 [length:1:03:18] 一律按「分:秒.毫秒」解释（= 01:03.180），不按「时:分:秒」——
+ * 这是 lrc-maker 的实测行为（parseFloat("03.18") + 分钟位），LRC 的 length 也不存在小时段写法。
+ * 不支持：纯毫秒（198500）、多段杂格式、秒 > 59 —— 一律 ''，不猜不截断。
+ */
+export function extractLrcLength(lrc: string): string {
+  for (const raw of String(lrc || '').split(/\r?\n/)) {
+    // 行首容许 BOM（粘贴/上传的 LRC 常见 \uFEFF 开头）
+    const tag = raw.match(/^\uFEFF?\s*\[\s*length\s*:\s*(.*?)\s*\]\s*$/i)
+    if (!tag) continue
+    const v = normalizeLengthRaw(tag[1])
+    const p = v.match(/^(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?$/)
+    if (!p) return ''
+    const mm = parseInt(p[1], 10)
+    const ss = parseInt(p[2], 10)
+    if (ss > 59) return ''
+    const head = `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
+    if (!p[3]) return head
+    // 小数按位数解释成毫秒：1 位 ×100、2 位 ×10、3 位 ×1
+    const ms = parseInt(p[3], 10) * (p[3].length === 1 ? 100 : p[3].length === 2 ? 10 : 1)
+    // 毫秒为 0 时按「没有就省」输出 mm:ss，避免把 .000 写成显式精度
+    return ms ? `${head}.${String(ms).padStart(3, '0')}` : head
+  }
+  return ''
+}
+
 /**
  * 单语言 LRC 文本 → 行数组（元数据行 time_ms=null；时间戳行展开多时间戳、词标签转相对偏移）。
  * 仅做「单语言」解析，不做语言判定 / 同戳拆分（版本管理里 lang/kind 已由用户显式指定）。

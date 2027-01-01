@@ -36,7 +36,8 @@ curl -H "X-API-Key: $LS_API_KEY" -H "X-LrcShare-Session: $LS_SESSION" "https://a
         "title": "崂山道士",
         "artists": [{ "id": "art_masiwei", "name": "马思唯" }],
         "album": { "id": "alb_masiwei_002", "name": "P.E.I Vol.2", "year": 2014, "cover": "https://...", "artists": [{ "id": "art_masiwei", "name": "马思唯" }] },
-        "genres": ["Chinese Rap", "Hip-Hop"]
+        "genres": ["Chinese Rap", "Hip-Hop"],
+        "duration": 198500
       }
     ]
   }
@@ -75,6 +76,7 @@ curl -H "X-API-Key: $LS_API_KEY" -H "X-LrcShare-Session: $LS_SESSION" "https://a
     "track": 1,
     "disc": 1,
     "genres": ["Chinese Rap", "Hip-Hop"],
+    "duration": 198500,
     "lyricist": ["马思唯"],
     "composer": ["马思唯"],
     "arranger": ["马思唯"],
@@ -97,6 +99,7 @@ curl -H "X-API-Key: $LS_API_KEY" -H "X-LrcShare-Session: $LS_SESSION" "https://a
 | `album` | 专辑对象（名称、年份、封面、专辑艺术家） |
 | `track` / `disc` | 曲目号 / 碟号 |
 | `genres` | 流派数组 |
+| `duration` | 歌曲时长，**整数毫秒**（如 `198500` = 3:18.500）；库内不存在或无法解析时为 `null`，不要按字符串解析 |
 | `lyricist` / `composer` / `arranger` | 作词 / 作曲 / 编曲（名字数组） |
 | `comment` | 默认版本署名，可直接写入 `COMM`/`COMMENT` 标签；词级歌词（`lyric_lines` / `lyric_format=ttml|enhanced|verbatim`）的署名以歌词版本自带的 `comment` 为准，可能与本字段不同（见[歌词](/api/lyric)） |
 | `lrc` | 默认版本的 LRC 文本（含署名），可直接写入 `USLT`/`LYRICS` 标签 |

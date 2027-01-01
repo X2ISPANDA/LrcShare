@@ -1508,6 +1508,9 @@ declare
   m text[];
   min_part text;
   sec_part text;
+  frac_part text;
+  ms int;
+  head text;
 begin
   -- 规则 1：null / 空串 / 纯空白 → null（空值口径统一为 null）
   if raw is null or btrim(raw) = '' then
@@ -1525,15 +1528,14 @@ begin
   --   ：全角冒号 U+FF1A；︰竖排呈现形 U+FE13
   v := replace(v, chr(65306), ':');
   v := replace(v, chr(65043), ':');
+  -- 规则 3：全角点 ．(U+FF0E) → 半角点（毫秒分隔符，需保留而不是丢弃）
+  v := replace(v, chr(65294), '.');
 
   if position(':' in v) > 0 then
-    -- 规则 3：有冒号 = 分:秒；小数点起视为毫秒整段丢弃（半角 . / 全角 ．U+FF0E）
-    v := regexp_replace(v, '[.' || chr(65294) || '].*$', '');
-    -- 此时应为「数字:数字」，秒允许 1~2 位
-    m := regexp_match(v, '^([0-9]+):([0-9]{1,2})$');
+    -- 规则 3：有冒号 = 分:秒[.毫秒]；毫秒 1–3 位，冒号当小数点也收（[03:18:500] 非标但常见）
+    m := regexp_match(v, '^([0-9]+):([0-9]{1,2})(?:[.:]([0-9]{1,3}))?$');
   else
-    -- 规则 4：无冒号有点号 = 分.秒（如 05.37 → 05:37）
-    v := replace(v, chr(65294), '.');
+    -- 规则 4：无冒号有点号 = 分.秒（如 05.37 → 05:37），此形态不带毫秒
     m := regexp_match(v, '^([0-9]+)\.([0-9]{1,2})$');
   end if;
 
@@ -1551,7 +1553,20 @@ begin
   end if;
 
   -- 规则 5：分、秒各补齐两位（分钟原值不截断）
-  return lpad(min_part, 2, '0') || ':' || lpad(sec_part, 2, '0');
+  head := lpad(min_part, 2, '0') || ':' || lpad(sec_part, 2, '0');
+
+  frac_part := coalesce(m[3], '');
+  if frac_part = '' then
+    return head;
+  end if;
+
+  -- 规则 3：小数按位数换算成毫秒（1 位 ×100 / 2 位 ×10 / 3 位 ×1）；为 0 时按「没有就省」返回 mm:ss
+  ms := frac_part::int * case length(frac_part) when 1 then 100 when 2 then 10 else 1 end;
+  if ms = 0 then
+    return head;
+  end if;
+
+  return head || '.' || lpad(ms::text, 3, '0');
 end;
 $function$
 ;

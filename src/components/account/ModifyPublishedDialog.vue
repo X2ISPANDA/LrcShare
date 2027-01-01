@@ -172,7 +172,7 @@ import AlbumPicker from '@/components/AlbumPicker.vue'
 import DurationInput from '@/components/common/DurationInput.vue'
 import LyricFormatHint from '@/components/common/LyricFormatHint.vue'
 import LyricVersionsEditor, { type LyricVersionForm } from '@/components/common/LyricVersionsEditor.vue'
-import { composeMixedLrc, groupVersions, loadLyricLines, lyricInputPlaceholder, type LyricKind } from '@/lib/lyricLines'
+import { composeMixedLrc, extractLrcLength, groupVersions, loadLyricLines, lyricInputPlaceholder, type LyricKind } from '@/lib/lyricLines'
 import { buildSongDataFromForm, parseLyricVersions, songDataToFormState, validateSongForm, type AlbumForm, type SongMetaForm } from '@/lib/songPayload'
 
 export interface ModifyTarget {
@@ -270,6 +270,11 @@ async function loadCatalog() {
 /** 歌词解析：TTML 与 LRC 一样拆出语言版本（投稿页同口径），用户可核对/改语言标注；
  *  TTML 原文仍整体提交，版本列表只决定各语言轨的标注与拆分结果 */
 function parseLyrics(silent = true) {
+  // 歌词自带 [length:03:18.500] 时自动带出时长（只在时长框为空时填，不覆盖用户手填）
+  if (!meta.duration.trim()) {
+    const lrcLength = extractLrcLength(lyrics.value)
+    if (lrcLength) meta.duration = lrcLength
+  }
   const parsed = parseLyricVersions(lyrics.value, hasRoman.value)
   if (!parsed) {
     if (!silent) ElMessage.warning('未解析出歌词行，请检查歌词格式（TTML 需含 itunes:key 与 clock-time 时间戳）')

@@ -418,22 +418,22 @@ const FETCH_TIMEOUT_MS = 8000
 /** 文档站 Pages 源站（内容在根路径；/docs 前缀由 VitePress base 产生，代理时剥离） */
 const DOCS_UPSTREAM = 'https://lrcshare-v3.pages.dev'
 
-/** 歌曲摘要（列表/搜索返回）：id/歌名/歌手/专辑/风格；封面只在 album.cover（专辑封面，全站唯一封面来源）；
+/** 歌曲摘要（列表/搜索返回）：id/歌名/歌手/专辑/风格/时长；封面只在 album.cover（专辑封面，全站唯一封面来源）；
  *  album.artists 为专辑艺术家（TPE2/ALBUMARTIST）。
  *  歌手/专辑艺术家分别经 song_contributors / album_contributors 中间表嵌入 */
-const SONG_SUMMARY_SELECT = 'id,title,album_id,genres,song_contributors(role,artist_id),albums(name,year,cover,album_contributors(artist_id))'
+const SONG_SUMMARY_SELECT = 'id,title,album_id,genres,duration,song_contributors(role,artist_id),albums(name,year,cover,album_contributors(artist_id))'
 /** 歌曲详情（确认目标后获取全部数据，含歌词）。
  *  字段严格对齐音频标签标准（ID3v2 / Vorbis Comment）：
  *  title=TIT2/TITLE, artists=TPE1/ARTIST, album=TALB/ALBUM, year=TDRC/DATE,
- *  track=TRCK/TRACKNUMBER, disc=TPOS/DISCNUMBER, genres=TCON/GENRE,
+ *  track=TRCK/TRACKNUMBER, disc=TPOS/DISCNUMBER, genres=TCON/GENRE, duration=TLEN,
  *  lyricist=TEXT/LYRICIST, composer=TCOM/COMPOSER, album.cover=APIC,
  *  album.artists=TPE2/ALBUMARTIST, lrc=USLT/LYRICS, comment=COMM。
  *  网站内部字段（video_url/created_at/description）不对外输出；
  *  contributor_id 仅用于在库端拼 comment 署名，不作为独立字段暴露 */
 const SONG_DETAIL_SELECT =
-  'id,title,aliases,album_id,track,disc,genres,contributor_id,lrc_text,song_contributors(role,artist_id),albums(name,year,cover,album_contributors(artist_id))'
+  'id,title,aliases,album_id,track,disc,genres,duration,contributor_id,lrc_text,song_contributors(role,artist_id),albums(name,year,cover,album_contributors(artist_id))'
 /** 专辑曲目：摘要 + 曲目号/碟号 */
-const ALBUM_TRACK_SELECT = 'id,title,album_id,genres,track,disc,song_contributors(role,artist_id)'
+const ALBUM_TRACK_SELECT = 'id,title,album_id,genres,duration,track,disc,song_contributors(role,artist_id)'
 /** 专辑对象：同样只输出标签可用字段（name=TALB, year=DATE, cover=APIC, artists=TPE2）；
  *  专辑介绍/收录时间为网站内部数据，不对外 */
 const ALBUM_SELECT = 'id,name,cover,year,album_contributors(artist_id)'
@@ -680,6 +680,19 @@ function buildAlbumObject(row, albumArtistNames) {
   }
 }
 
+/** songs.duration（text：'mm:ss' 或 'mm:ss.xxx'，可能为空或历史脏值）→ 整数毫秒（对外唯一口径）。
+ *  毫秒按数值解释（.5 = 500ms，与 lrc-maker 的 parseFloat 一致）；空值 / 无法解析 / 秒 > 59 → null。
+ *  下游（Lyrico 等）的 duration 口径是毫秒整数，给 'mm:ss.xxx' 字符串会被 Number() 成 NaN。 */
+function durationMsOf(raw) {
+  const m = String(raw ?? '').trim().match(/^(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?$/)
+  if (!m) return null
+  const ss = Number(m[2])
+  if (ss > 59) return null
+  const frac = m[3] || ''
+  const ms = frac ? Number(frac) * (frac.length === 1 ? 100 : frac.length === 2 ? 10 : 1) : 0
+  return Number(m[1]) * 60000 + ss * 1000 + ms
+}
+
 /** 组装对外 song 摘要（列表/搜索用，轻量） */
 function mapSongSummary(row, artistNames, albumArtistNames, albumFallback) {
   const album = row.albums ? buildAlbumObject(row, albumArtistNames) : albumFallback || null
@@ -689,6 +702,7 @@ function mapSongSummary(row, artistNames, albumArtistNames, albumFallback) {
     artists: singerIdsOf(row).map(id => ({ id, name: artistNames.get(id) || '' })).filter(a => a.name),
     album,
     genres: row.genres || [],
+    duration: durationMsOf(row.duration),
   }
 }
 
@@ -813,7 +827,7 @@ async function handleSearch(env, url) {
     // 复用库端 search_songs RPC（title + aliases 数组模糊匹配）。
     // select 必须裸列（无嵌套资源）：函数内部排序才不被 PostgREST 的
     // join 外层查询打乱；关联数据由 enrichSongRows 批量补齐
-    const result = await pgRpc(env, 'search_songs', { p_q: keyword, select: 'id,title,album_id,genres', limit: String(limit), offset: String(offset) })
+    const result = await pgRpc(env, 'search_songs', { p_q: keyword, select: 'id,title,album_id,genres,duration', limit: String(limit), offset: String(offset) })
     if (!result) return jsonError(502, 'upstream error')
     const rows = await enrichSongRows(env, result.data || [])
     if (!rows) return jsonError(502, 'upstream error')
@@ -864,7 +878,7 @@ async function handleSearch(env, url) {
 
 async function handleSongSearchStructured(env, title, artist, artistArr, limit, offset) {
   // select 必须裸列（无嵌套资源）：同 keyword 搜索，保函数输出序，关联由 enrichSongRows 补齐
-  const params = { select: 'id,title,album_id,genres', limit: String(limit), offset: String(offset) }
+  const params = { select: 'id,title,album_id,genres,duration', limit: String(limit), offset: String(offset) }
   if (title) params.p_title = title
   // artist 数组模式 → p_artist_arr（PostgREST GET 按 PG 数组字面量解析，JSON 数组会 400）：
   // 每元素=调用方拆好的完整艺人名，AND 精确匹配；元素内反斜杠/双引号按 PG 语法转义
@@ -2086,6 +2100,7 @@ function mapSongDetailBase(row, artistNames, albumArtistNames, contributorName) 
     track: row.track ?? null,
     disc: row.disc ?? null,
     genres: row.genres || [],
+    duration: durationMsOf(row.duration),
     comment: credit,
     // 署名带 419:19.999 超界时间戳：LRC 规范外的时间点，播放器永不渲染滚动，
     // 但第三方工具（如 Lyrico 写 tag）解析时能把它当作普通 LRC 行收录
