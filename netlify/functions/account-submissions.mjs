@@ -1337,9 +1337,13 @@ async function handleRequestDelete({ accountId, account, body }) {
  * 带 version_id 且投稿行未整条删除时，只把该歌词版本重新上线；歌若此前因
  * 「最后一个版本被删」而下线，这里一并恢复上线。
  */
-async function handleRestore({ accountId, body }) {
+async function handleRestore({ accountId, account, body }) {
   const versionId = text(body.version_id, 100)
-  const row = await loadOwnSubmission(text(body.id, 100), accountId)
+  // 与 request-delete 保持对称的兜底链：投稿 id → 按已发布产物反查 → 历史歌补建载体行。
+  // 缺这层时「删得掉却恢复不回来」：历史歌（无投稿记录）用歌曲 id 调恢复会直接 404
+  // （2027-01-01 生产实测：删除 200 version-hidden，紧接着 restore 404）。
+  let row = (await loadOwnSubmission(text(body.id, 100), accountId)) || (await loadOwnSubmissionByPublishedSong(text(body.id, 100), accountId))
+  if (!row) row = await createCarrierSubmission({ accountId, account, songId: text(body.id, 100), versionId })
   if (!row) throw badRequest('投稿不存在或不属于当前账号', 404)
 
   if (versionId && !row.deleted_at) {
