@@ -2055,7 +2055,27 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 - `deploy/server/ops/make-build-env.sh`：`VITE_IMAGE_BACKUP_URL=$BASE/api/image-backup`。
 - README 该变量说明改为「必须是完整端点」；运维手册 10.2 该行补端点约定；AGENTS 6 坑速查补一条。
 
-**存量缺口（未处理，等用户审核完一起备）**：`artists.avatar` 2 条、`albums.cover` 1 条有原图但无 `*_backup`；其余表 0 条。补齐方式：后台重新保存该记录（自愈）或跑 `node scripts/backup-images.mjs`（直连 OSS，不走该端点）。
+**存量缺口（2027-01-01 03:1x 已补齐）**：实测当时缺 4 条（`artists`：`art_billionhappy`、`art_yaka`；`albums`：「穿过你的身体」「鬼火3战无不胜」）。做法：站长会话调 `/api/image-backup` 拿到 OSS 地址，再 `UPDATE …_backup` 回写这 4 行；复核残留 `artists=0 / albums=0`。
+
+### 2027-01-01 · 收尾验收：恢复演练 + 配额/无效 key + 专辑弹窗
+
+**① 恢复演练（Gate 7 闭环，此前标「无法验证」）**
+
+- 源：`/var/backups/lrcshare/db/daily/lrcshare_prod_20270101.dump`（2027-01-01 00:02，3.59MB）。
+- 目标：同实例临时库 `restore_check`（不动 `lrcshare_prod`）：`pg_restore --no-owner --no-privileges` 退出码 0。
+- 结构：`public` 24 表 = 生产 24；`identity` 11 表 = 生产 11（**账号库确实在同一份 dump 里**）。
+- 行数：`songs` 779 / `submissions` 159 / `albums` 354 / `identity.auth_user` 51（生产为 796/159/361/51；差值 17 首歌 7 张专辑是 00:02 备份之后新增的，符合快照预期）。
+- 权限：重放 `/opt/lrcshare/app/src/db/grants.sql` 后，anon 可执行函数数 **71 = 生产 71**，`anon` 有 `public` 的 USAGE。
+- 收尾：`DROP DATABASE restore_check`，实例只剩 `lrcshare_prod` + `postgres`。
+
+**② 开放 API 配额与无效 key（生产实测）**
+
+- 无 key → 403（Cloudflare 拦截页）；未登记 key → **403 `{"code":403,"message":"invalid or banned api key"}`**（核心按 KV 鉴权快照拒绝，未泄露数据）。
+- 临时 key（`daily_quota=10`，测完已删）：连打 11 次 → 前 10 次进入核心、第 11 次 **429 `daily quota exceeded`**，响应头 `x-quota-limit: 10 / x-quota-remaining: 0`。计数行与 key 行已清理（`api_usage_counters` 3 行、`api_keys` 1 行）。
+- **未覆盖**：a) 正常 200 路径未验——新插入的 key 要等核心 KV 鉴权快照刷新才被认（刚建即 403 `invalid or banned api key`，与配额无关）；b) `consume_api_quota` 挂掉回 503 的 fail-closed 分支未验（需停库，不能在跑的生产上试）。
+- 约束记录：`api_keys.key_prefix` 必须 8 字符、`key_hash` 64 字符，否则插入被 CHECK 拒绝。
+
+**③ 专辑弹窗改动**：用户已在后台亲手点过（改名→卡片变「新建」→保存该行），确认符合预期，此前「未覆盖：浏览器交互」关闭。
 
 ### 2027-01-01 · F15 收紧：认证库连接改为严格校验证书（可配置）
 
