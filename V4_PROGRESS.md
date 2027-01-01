@@ -2561,6 +2561,13 @@ sudo python3 /tmp/verify-compose-drift.py auth    # 差异总数: 0
 - `DurationInput` 三分框在后台 3 个 small 表格（`SubmissionsView` ×3、`BatchSubmitPanel`、`SongFormDialog`）的实际宽度未在浏览器里看过，列宽可能偏挤，需真机确认后必要时调列宽。
 - 插件侧 `lyrico-plugin` 未动：`source.js` 的 `duration: song.duration` 现在能拿到毫秒整数（此前一直是 `undefined`），无需改代码即生效。
 
+**部署与线上验收（2027-01-01）**：
+- `sql/61` 已在生产执行（`ON_ERROR_STOP=1`，`CREATE FUNCTION` + 8 条自检全 `t`），执行前用 `pg_get_functiondef` 备份旧定义到服务器 `/tmp/normalize_duration_before_61.sql`；只读核对：`normalize_duration('03:16.500')='03:16.500'`、`('03:16')='03:16'`、全库 `duration <> '' and duration is distinct from normalize_duration(duration)` = **0 条**（现有数据零影响）。
+- 真实库 SELECT 核对（SSH 隧道直连 `127.0.0.1:8001`，anon key）：`SONG_SUMMARY_SELECT` / `SONG_DETAIL_SELECT` 补 `duration` 后均 200；`search_songs` / `search_songs_structured` 带 `duration` 均 200；`get_artist_songs` 含 duration 列 200。
+- 推送 `main`（`2e52f75..6f4b40f`，20 文件 +363/-40），Actions 构建完成，`dist` 切到 `dist-20270101141657`，`lrcshare-api` / `lrcshare-web` 于 14:20:57 UTC 重启，`web=200`。
+- 线上 API 验收（`api.lrcshare.com` 真实请求，API Key + session）：`/v1/song/s_gai_002` → `duration=196000`（库内 `03:16`）；`/v1/songs?limit=3` → `[268000,204000,254000]`（= 04:28 / 03:24 / 04:14）；`/v1/search?keyword=超社会&type=song` → `[["s_gai_002",196000]]`。换算与库内原值逐条吻合。
+- **仍需真实流量覆盖**：① 库里目前没有毫秒数据，`03:16.500 → 196500` 的线上链路只由「SQL 函数保留毫秒」+「`durationMsOf` 单测」组合覆盖，未用真实毫秒行验证（不改生产数据）；② 投稿页 / 后台三分框的实际宽度未在浏览器实跑（需登录），交给真实投稿用户实测。
+
 
 
 
