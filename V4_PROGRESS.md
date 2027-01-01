@@ -2048,6 +2048,17 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 2. `systemctl restart lrcshare-api` 使其生效——**重启线上服务属红线操作，未执行**。
 3. 未加之前线上行为不变（仍「加密不校验」）。
 
+**已发版（2027-01-01，用户指令「发版」）**
+
+- `git push origin HEAD:main`：`20441ba..9bac27e`（12 个 commit）。
+- 部署完成：`/opt/lrcshare/DEPLOYED_COMMIT` = `9bac27e1b185ea1fb81c0008b548970db2d3c0b9`，时间 `2027-01-01T01:35:02Z`；`lrcshare-api` / `lrcshare-web` 均 active。
+- 生产配置：`/etc/lrcshare/api.env` 已追加 `AUTH_DB_CA_PATH=/opt/lrcshare/compose/pgssl/server.crt`（改前已备份到 `/root/api.env.bak.<ts>`，文件仍 root 600）；`/proc/<api pid>/environ` 实测含该键（=1 条），即**严格校验已在生产生效**。
+- 上线后验证：
+  - 站长在**公网**登录 `POST https://lrcshare.com/api/auth/sign-in/email` → **200**（含 token、`id=ct_owner`）；随后 `GET /api/account/profile` → **200**。这一步同时证明「新代码 + 严格 TLS + 生产 PG 自签证书」三者匹配，登录链路未被打断。
+  - `journalctl -u lrcshare-api` 近 6 分钟无 `auth-db` / `ssl` / `certificate` 相关报错。
+  - 公开页 `/`、`/songs`、`/changelog`、`/schema` 全部 **200**。
+  - `127.0.0.1:3000/api/health` 仍返回 **404**（部署前后一致，属既有路由口径，不是本次回归）。
+
 **未推送。**
 
 **未推送。**
