@@ -227,6 +227,8 @@ watch(() => props.modelValue, v => syncFromOutside(v), { immediate: true })
    否则分/秒会被毫秒框挤成两三个像素、数字互相贴住 */
 .is-el.is-small.duration-input {
   gap: 2px;
+  /* 最小宽度兜底：容器再窄也不把分/秒压没（超出时由表格横向滚动承接） */
+  min-width: 100px;
 }
 .is-el.is-small .di-field {
   height: 24px;

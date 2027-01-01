@@ -94,7 +94,9 @@
         <el-button link type="danger" size="small" @click="clearAll">清空重来</el-button>
       </div>
       <div class="text-xs text-gray-400 mb-2">歌名/曲目号/时长逐行改；▶ 展开可改歌词及该首的歌手/专辑等（与①不同时以行为准）</div>
-      <el-table :data="rows" size="small" border max-height="50vh" row-key="uid">
+      <!-- 窄屏兜底：列宽总和超过容器时出横向滚动条，不压缩「时长」这类固定宽列 -->
+      <div class="overflow-x-auto">
+      <el-table :data="rows" size="small" border max-height="50vh" row-key="uid" style="min-width: 880px">
         <el-table-column type="expand">
           <template #default="{ row }">
             <div class="px-6 py-3 space-y-3">
@@ -163,7 +165,7 @@
         <el-table-column label="曲目号" width="80">
           <template #default="{ row }"><el-input v-model="row.track" size="small" placeholder="选填" /></template>
         </el-table-column>
-        <el-table-column label="时长" width="128">
+        <el-table-column label="时长" width="132">
           <!-- 时长统一走组件（small 尺寸适配表格） -->
           <template #default="{ row }"><DurationInput v-model="row.duration" size="small" /></template>
         </el-table-column>
@@ -176,6 +178,7 @@
           </template>
         </el-table-column>
       </el-table>
+      </div>
     </div>
 
     <!-- 提交 -->
