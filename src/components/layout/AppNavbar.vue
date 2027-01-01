@@ -12,6 +12,9 @@
         :ellipsis="false"
         :default-active="activeMenu"
         router
+        unique-opened
+        :show-timeout="80"
+        :hide-timeout="120"
         class="nav-menu nav-menu--desktop"
       >
         <template v-for="group in navGroups" :key="group.label">
