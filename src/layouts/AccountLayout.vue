@@ -61,8 +61,9 @@
             </RouterLink>
           </nav>
 
-          <!-- 投稿入口：与账号项同级，点开直接进投稿页（不靠顶栏下拉，也不在列表页里放按钮） -->
-          <nav class="mt-1 flex flex-col gap-1 border-t border-gray-100 pt-2" aria-label="投稿入口">
+          <!-- 投稿入口：与账号项同级，点开直接进投稿页（不靠顶栏下拉，也不在列表页里放按钮）。
+               站长不走投稿这条路，这套外壳（/account 与 /admin 共用）对站长不显示这两项。 -->
+          <nav v-if="!isOwner" class="mt-1 flex flex-col gap-1 border-t border-gray-100 pt-2" aria-label="投稿入口">
             <RouterLink
               v-for="entry in submitEntries"
               :key="entry.to"
@@ -167,18 +168,20 @@
             <span>{{ tab.label }}</span>
           </RouterLink>
 
-          <!-- 投稿入口（与账号项同级，抽屉里同样放在分隔线之后） -->
-          <div class="my-2 border-t border-gray-100"></div>
-          <RouterLink
-            v-for="entry in submitEntries"
-            :key="entry.to"
-            :to="entry.to"
-            class="flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm text-gray-700"
-            @click="drawerOpen = false"
-          >
-            <component :is="entry.icon" class="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>{{ entry.label }}</span>
-          </RouterLink>
+          <!-- 投稿入口（与账号项同级，抽屉里同样放在分隔线之后）；站长不显示，见上面对应注释 -->
+          <template v-if="!isOwner">
+            <div class="my-2 border-t border-gray-100"></div>
+            <RouterLink
+              v-for="entry in submitEntries"
+              :key="entry.to"
+              :to="entry.to"
+              class="flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm text-gray-700"
+              @click="drawerOpen = false"
+            >
+              <component :is="entry.icon" class="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{{ entry.label }}</span>
+            </RouterLink>
+          </template>
 
           <template v-if="isOwner">
             <template v-for="group in ADMIN_NAV_GROUPS" :key="group.group">              <p class="px-3 pb-1 pt-3 text-xs font-semibold tracking-wide text-gray-400">{{ group.group }}</p>
@@ -231,7 +234,8 @@ const accountTabs = [
   { label: '公开资料', to: '/account/profile', active: ['account-profile'], icon: User },
   { label: '账号安全', to: '/account/security', active: ['account-security'], icon: Lock },
 ]
-/** 投稿入口与账号项同级：直接从侧栏进投稿页，不再靠顶栏下拉或页面里的「继续投稿」按钮 */
+/** 投稿入口与账号项同级：直接从侧栏进投稿页，不再靠顶栏下拉或页面里的「继续投稿」按钮。
+ *  站长（isOwner）不渲染这两项——管理员不走投稿这条路，且 /account 与 /admin 是同一套外壳。 */
 const submitEntries = [
   { label: '歌词投稿', to: '/submit', active: ['submit'], icon: EditPen },
   { label: '歌曲分享投稿', to: '/music-share/submit', active: ['music-share-submit'], icon: Headset },
