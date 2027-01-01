@@ -262,7 +262,7 @@ npm run build            # SSG 全量（会抓数据，慢）
 | 开放 API | `deploy/open-api.mjs` |
 | 数据库结构与迁移 | `db/schema.sql`、`sql/` |
 | 数据结构页 `/schema`（拓扑 + 时间线） | `src/lib/schemaGraph.ts`（唯一装配）、`sql/schema-graph.sql`、`scripts/gen-schema-history.mjs`、`deploy/server/ops/gen-schema-graph.sh` |
-| 站点状态接口 / 关于页状态卡 | `netlify/functions/status.mjs`、`src/components/SystemStatus.vue` |
+| 站点状态接口 / 首页状态卡（`SystemStatus` 只挂在 `HomeView`，不在关于页） | `netlify/functions/status.mjs`、`src/components/SystemStatus.vue` |
 | 健康巡检与告警 | `deploy/server/ops/health-check.sh`、`deploy/server/ops/alert.sh` |
 
 ---

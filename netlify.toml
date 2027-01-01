@@ -117,7 +117,7 @@
   status = 200
   force = true
 
-# /api/status → function（关于页「系统状态」卡片，公开只读，结果缓存 30s）
+# /api/status → function（首页「系统状态」卡片，公开只读，结果缓存 30s）
 [[redirects]]
   from = "/api/status"
   to = "/.netlify/functions/status"
