@@ -2057,6 +2057,24 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 
 **存量缺口（2027-01-01 03:1x 已补齐）**：实测当时缺 4 条（`artists`：`art_billionhappy`、`art_yaka`；`albums`：「穿过你的身体」「鬼火3战无不胜」）。做法：站长会话调 `/api/image-backup` 拿到 OSS 地址，再 `UPDATE …_backup` 回写这 4 行；复核残留 `artists=0 / albums=0`。
 
+### 2027-01-01 · 作者侧删除/恢复实测 + restore 兜底补齐
+
+**测试账号**：`707651735@qq.com`（`ct_n1tyn1ne`，非 owner）。目标歌 `s_xihong_023`（历史歌，仅该账号一个版本，无投稿记录），临时插入一条 `ct_owner` 名下版本模拟「他人补充版本」，测完删除。
+
+**实测（生产）**
+- 作者下线自己版本：`200 { mode: 'version-hidden', song_offline: false }`；DB：自己 `withdrawn`、他人 `published`、歌仍 `published` —— **未误伤他人版本、未把歌下线**。
+- 越权删站长版本：`403 FORBIDDEN`「该歌词版本不在你的已发布投稿记录中」，对方版本未变。
+- **发现缺陷**：同一请求紧接着 `restore`（传歌曲 id）→ `404 投稿不存在或不属于当前账号`。根因：`request-delete` 有「投稿 id → 按已发布产物反查 → 历史歌补建载体行」三段兜底，`handleRestore` 只有第一段，读写不对称。
+
+**修复**：`netlify/functions/account-submissions.mjs#handleRestore` 复用同一段兜底链，并把 ctx 的 `account` 传入（`createCarrierSubmission` 需要）；查不到时仍回原 404。
+
+**修复后复测（同一首、同一参数）**
+- 删除 → `200 version-hidden`（此时没有他人上线版本，`song_offline: true`，歌转 `draft`，符合预期）。
+- 恢复 → **`200 status=approved`**（修复前为 404）；DB：版本回 `published`、歌回 `published`。
+- 清理：测试载体行已删，终态 `mine=published / song=published / online=1 / subs=0`。
+
+**未覆盖**：`purge`（彻底删除）在「历史歌 + 多版本」组合下未跑（会永久删数据，需专用测试歌）；`share-*` 三个动作未跑。
+
 ### 2027-01-01 · 收尾验收：恢复演练 + 配额/无效 key + 专辑弹窗
 
 **① 恢复演练（Gate 7 闭环，此前标「无法验证」）**
