@@ -2099,6 +2099,24 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 
 **验证**：`node --check mailer.mjs`、`npm run type-check` 均通过。**未覆盖**：真机（三星 Internet）复测——本地无法模拟该内核的 `100vh` 行为，需用户在手机上刷新后再确认。
 
+### 2027-01-01 · 本地密钥集中目录 secrets/（补迁移地图最后一块）
+
+**背景**：迁移地图此前只覆盖「仓库副本」，而 `/etc/lrcshare/*.env`（8 个）、CF 证书、PG 自签证书**只在服务器**，磁盘故障即全部丢失（数据库有 OSS 异地备份，配置与密钥没有）。用户要求：本地集中一处、明文、不加密、不上 OSS。
+
+**做了什么**：新增本机目录 `secrets/`（`.gitignore` 第 34 行 `/secrets/`，`git check-ignore` 命中、`git status` 不出现）：
+
+| 子项 | 内容 |
+|---|---|
+| `00-密钥总览.md` | 账号口令速查 + 关键键（POSTGRES_PASSWORD / AUTH_SECRET / JWT_SECRET / INTERNAL_ADMIN_TOKEN / SUPABASE_* / OSS_* / SMTP_* / TURNSTILE_*）键=值=来源表 + 各文件全文 + 证书清单（188 行） |
+| `01-local-env/` | 本地 6 个 env（`.env`、`.env.local`、`.env.backup.local`、`.env.bak.*`、`.env.v4.local`、`lrcshare-local-api.env`） |
+| `02-server-env/` | 服务器 `/etc/lrcshare/*.env` 8 个原件（api / api.env.prod / data / backup / oss / alert / ssr / app-preview） |
+| `03-certs/` | `origin.crt/key`、`origin-pull-ca.pem`；`pg/server.crt/key` |
+| `04-恢复说明.md` | 每个文件回填的服务器路径 + 权限 + 恢复命令 + 四条验证 curl |
+
+**同步**：`运维手册` 步骤 10 文件地图新增「本机 secrets/」一行，`/etc/lrcshare/*.env`、`/etc/ssl/lrcshare/*`、`pgssl/*` 三行的「仓库副本」列改为指向 `secrets/` 对应子目录；`AGENTS` 2.2 本地表补该目录与「服务器 env 变更要同步回 `02-server-env/`」的约定。
+
+**未覆盖/风险**：① 明文只在本机，本机磁盘损坏则同时失守（用户明确不加密）；② 服务器 env 变更后若不手动同步，`02-server-env/` 会变成过期快照；③ 传输用的服务器 `/tmp` 临时包与本地解包目录已删除。
+
 ### 2027-01-01 · purge / share-* 专用测试歌验证 + purge 兜底补齐
 
 **造数**（全部测试前缀，测完清零）：`s_test_purge_001`（两版本：`lv_test_p_a`=测试号、`lv_test_p_b`=`ct_owner`）、`s_test_purge_002`（单版本 `lv_test_p_c`）、分享 `platform_id=test_purge_0001`。踩坑：`songs` 有 AFTER INSERT 触发器 `trg_song_lyric_rebuild`，会自动建 legacy 主版本，造数需先删该版本再插自定义版本；`music_shares.norm_title` 是生成列，不能显式赋值。
