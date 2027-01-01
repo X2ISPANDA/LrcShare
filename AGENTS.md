@@ -235,6 +235,7 @@ npm run build            # SSG 全量（会抓数据，慢）
 | 恢复库后站点「能连库但读不到数据」、接口全 500 | 恢复丢了权限：`db/export_schema.sql` 不导出 GRANT，`db-restore.mjs` 又是 `DROP SCHEMA public` 后重放。恢复完必须重放 `db/grants.sql`（JSON 链已自动执行；`pg_restore` 流程见运维手册 7.3）。新增表/函数后要重新生成该基线，否则新对象没授权 |
 | 贡献者页头像全是默认图 | 头像推导**存在两份实现**：RPC `get_public_contributor_profiles` / `get_public_contributors`（SQL，见 `sql/56`）与 `_lib/comments-store.mjs`（JS）。改一处必须同步另一处，否则贡献者页与评论区头像不一致；账号 `image` 常见是**空字符串**而非 NULL，统计「有头像」要用 `NULLIF(image,'')` 而非 `count(image)` |
 | 后台登录了但所有列表「共 0 条」、写入像成功却没落库 | 后台数据走了 `anon key + RLS` 而不是服务端代理。现在唯一入口是 `POST /api/admin/data`（`netlify/functions/admin-data.mjs`，service_role + is_owner）与浏览器客户端 `src/lib/adminDb.ts`；`supabaseAdmin` 已删除，禁止在后台页面直连数据库。报「后台不允许访问该表」= 新表没加进 `admin-data.mjs` 的 `TABLES` 白名单 |
+| 后台保存成功但提示「N 张图片灾备失败（原因：method not allowed）」 | `VITE_IMAGE_BACKUP_URL` 被写成了裸域名（`deploy/server/ops/make-build-env.sh` 曾写 `$BASE`），客户端 POST 打到站点根路径 → Nginx 405。变量必须是完整端点 `$BASE/api/image-backup`；`adminApi.ts#resolveImageBackupEndpoint` 已做兜底拼接 |
 | SSH 连不上服务器 / GitHub 部署报 Connection closed | 端口是 **32929**（22 已关闭），`ssh -p 32929`、`scp -P 32929`；改端口必须同时在云服务商安全组放行，ufw 放行不等于外部可达（实测：ufw 已放行 32929 但服务商未放行时外部超时） |
 
 ---

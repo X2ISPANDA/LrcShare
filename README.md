@@ -135,7 +135,7 @@ npm run docs:dev       # API 文档站（可选）
 - `VITE_MAIL_BASE`：Netlify 函数站基地址（邮件通知 + 音乐识别取链 + 账号/投稿/评论函数），生产指向 `https://mail.lrcshare.com`，留空则跳过邮件通知
 - `VITE_AUTH_BASE`：账号认证函数 Origin（Better Auth）；同域部署留空，跨子域指向 `https://mail.lrcshare.com`
 - `VITE_TURNSTILE_SITE_KEY`：注册人机验证 site key（缺失时构建提前报错）
-- `VITE_IMAGE_BACKUP_URL`：图片灾备转存服务地址，生产指向主站自身（`https://lrcshare.com`，走同域 `/api/image-backup`），留空则跳过自动转存
+- `VITE_IMAGE_BACKUP_URL`：图片灾备转存服务**完整端点**（必须写到路径，不能只写域名），生产为 `https://lrcshare.com/api/image-backup`；写成裸域名会被当成站点根路径 POST 而返回 405 `method not allowed`（客户端已做兜底拼接）。留空则跳过自动转存
 - OSS / SMTP / service_role 等服务端密钥仅配置在云端，不入库不下发
 
 ## 常用脚本

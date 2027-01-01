@@ -2023,6 +2023,21 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 - 「作者本人彻底删除自己的版本」（`purgeSubmission`）与会话级越权分支：本次只跑了后台撤回与作者软删/恢复；彻底删除走同一 `countSongVersions` 判定，但没跑真实请求。
 - 停用账号（F9）、开放 API 配额（F8）等与服务端代理相关的分支仍未端到端。
 
+### 2027-01-01 · 图片灾备端点写错（用户报「1 张图片灾备失败：artists.avatar（method not allowed）」）
+
+**根因**：`deploy/server/ops/make-build-env.sh` 写 `VITE_IMAGE_BACKUP_URL=$BASE`（prod 的 `BASE=https://lrcshare.com`，缺路径），`src/lib/adminApi.ts#backupImageUrl` 又直接 fetch 该变量 → POST 打到站点根路径。
+
+**证据**（生产实测）：`POST https://lrcshare.com/` → `405 {"error":"method not allowed"}`（与界面提示逐字一致）；`POST https://lrcshare.com/api/image-backup` → `401`（未带会话，正常鉴权），说明端点本身通。
+
+**为什么之前没测出**：该链路只在「浏览器里站长保存带外链图片的记录」时触发，本轮 E2E 全是 service_role/HTTP 直调，没在后台点过保存；且失败是非阻断告警，构建/类型检查/接口测试都不报。
+
+**改了什么**：
+- `src/lib/adminApi.ts`：新增 `resolveImageBackupEndpoint()`——裸源站（无路径或仅 `/`）补 `/api/image-backup`，已带路径原样用，非绝对地址回落到同域端点。
+- `deploy/server/ops/make-build-env.sh`：`VITE_IMAGE_BACKUP_URL=$BASE/api/image-backup`。
+- README 该变量说明改为「必须是完整端点」；运维手册 10.2 该行补端点约定；AGENTS 6 坑速查补一条。
+
+**存量缺口（未处理，等用户审核完一起备）**：`artists.avatar` 2 条、`albums.cover` 1 条有原图但无 `*_backup`；其余表 0 条。补齐方式：后台重新保存该记录（自愈）或跑 `node scripts/backup-images.mjs`（直连 OSS，不走该端点）。
+
 ### 2027-01-01 · F15 收紧：认证库连接改为严格校验证书（可配置）
 
 **背景**：`_lib/auth-db.mjs` 连接生产 PG 时写死 `ssl: { rejectUnauthorized: false }`——链路加密但不校验证书，理论上可被冒充的数据库骗走凭据。用户拍板「现在就收紧」。

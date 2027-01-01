@@ -112,16 +112,37 @@ function isAliyunOssUrl(v: string): boolean {
 }
 
 /**
+ * 把 VITE_IMAGE_BACKUP_URL 归一成完整端点。
+ *
+ * 历史坑（2027-01-01 生产实测）：构建脚本把该变量写成纯源站（`https://lrcshare.com`），
+ * 而这里直接 fetch 该地址 → POST 打到站点根路径 → Nginx 回 405 `{"error":"method not allowed"}`，
+ * 表现为「内容已保存，但 N 张图片灾备失败（原因：method not allowed）」。
+ * 因此裸源站（无路径或仅 `/`）一律补上 `/api/image-backup`；已带路径则原样使用。
+ */
+function resolveImageBackupEndpoint(raw: string): string {
+  const value = raw.trim().replace(/\/+$/, '')
+  try {
+    const u = new URL(value)
+    if (u.pathname === '' || u.pathname === '/') return `${u.origin}/api/image-backup`
+    return value
+  } catch {
+    // 相对路径等非绝对地址：按站点同域端点处理
+    return '/api/image-backup'
+  }
+}
+
+/**
  * 调图片转存函数（阿里云 FC · 国内节点，避免 Netlify 美国节点抓 B站失败）。
  * 管理员 JWT 鉴权，与 callMailServer 同一套会话头。
  * 未配置 VITE_IMAGE_BACKUP_URL 时抛错，由调用方记录为灾备失败并提示管理员，
  * 避免静默跳过导致管理员误以为备份成功。
  */
 async function backupImageUrl(url: string): Promise<string> {
-  const fcUrl = import.meta.env.VITE_IMAGE_BACKUP_URL as string | undefined
-  if (!fcUrl) throw new Error('未配置 VITE_IMAGE_BACKUP_URL，图片灾备已跳过')
+  const configured = import.meta.env.VITE_IMAGE_BACKUP_URL as string | undefined
+  if (!configured?.trim()) throw new Error('未配置 VITE_IMAGE_BACKUP_URL，图片灾备已跳过')
+  const endpoint = resolveImageBackupEndpoint(configured)
   // 后台鉴权走 Better Auth 会话 cookie（_lib/admin-guard.mjs），不再传 Supabase token
-  const res = await fetch(fcUrl, {
+  const res = await fetch(endpoint, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
