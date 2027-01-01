@@ -654,11 +654,16 @@ async function submitBatchOne(songData: any, batchId: string, batchSize: number)
 }
 
 /** 面板全部提交完成：切成功页（复用单曲成功提示）。
- *  站长通知由服务端在「批次首条」落库后发出（一次批量只通知一封），前端不再发信。 */
-function onBatchDone(count: number, _summary: { album: string; batchId: string }) {
+ *  批量投稿是逐首独立落库，服务端拿不到「整批结束」信号，因此在这里（循环真正结束后）只把
+ *  批次 ID 交给服务端，由服务端按**实际入库条数**发一封站长通知（文案/数量/幂等都在服务端）。 */
+function onBatchDone(count: number, summary: { album: string; batchId: string }) {
   submitted.value = true
   ElMessage.success(`批量投稿完成，共 ${count} 首已进入审核队列`)
   window.scrollTo({ top: 0, behavior: 'smooth' })
+  // 通知是旁路：失败只记 console，不改投稿结果（服务端另有 mail_logs 留痕）
+  void api.notifyBatchSubmission(summary.batchId)
+    .then(res => { if (res && res.sent === false && !res.skipped) console.warn('批次通知未发出:', res.reason) })
+    .catch(err => console.warn('批次通知请求失败（不影响投稿）:', err))
 }
 </script>
 

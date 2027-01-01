@@ -252,7 +252,7 @@ npm run build            # SSG 全量（会抓数据，慢）
 | 账号与登录 | `_lib/auth-db.mjs`、`_lib/user-http.mjs`、`_lib/admin-guard.mjs` |
 | 后台数据读写（唯一入口） | `netlify/functions/admin-data.mjs`（服务端 service_role + 表/RPC 白名单）、`src/lib/adminDb.ts`（浏览器客户端） |
 | 开放 API 用量查询 | `netlify/functions/_lib/usage-query.mjs#queryUsage` |
-| 邮件（通知/审核结果/测试发信） | `_lib/notify-admin.mjs`（发送唯一实现：站长通知 + 审核结果 + 收件人口径）、`_lib/mail-log.mjs`（写 `mail_logs`）、`_lib/mail-templates.mjs`（HTML 模板）、`_lib/smtp-config.mjs`（settings 表 SMTP）；`mailer.mjs` 只剩 `action:'test'` | 前端禁止再调 `/api/mailer` 发通知（2027-01-01 起通知由服务端在落库成功后发出并落 `mail_logs`） |
+| 邮件（通知/审核结果/测试发信） | `_lib/notify-admin.mjs`（发送唯一实现：站长通知 + 审核结果 + 收件人口径）、`_lib/mail-log.mjs`（写 `mail_logs`）、`_lib/mail-templates.mjs`（HTML 模板）、`_lib/smtp-config.mjs`（settings 表 SMTP）；`mailer.mjs` 只剩 `action:'test'`；批量投稿的站长通知是**批次结束**后由 `netlify/functions/submission-batch-notify.mjs`（`POST /api/submissions/batch-notify`，前端只传 `batch_id`，数量按实际入库条数）发一封 | 前端禁止再调 `/api/mailer` 发通知（2027-01-01 起通知由服务端在落库成功后发出并落 `mail_logs`）；批量投稿是逐首独立落库，服务端收不到「整批结束」信号，所以由前端循环结束调用 batch-notify——**不要**把批量通知挪回 `submission-create` 的「首条落库」（数量只能用计划数，部分失败会偏大） |
 | OSS / 图片灾备 | `_lib/oss.mjs` |
 | 歌词解析与合成 | `src/lib/lyricLines.ts` |
 | 用户中心 | `src/views/account/` |

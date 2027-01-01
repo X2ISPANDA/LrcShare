@@ -31,6 +31,7 @@ const EXACT_ROUTES = new Map([
   ['/api/account/profile', 'account-profile'],
   ['/api/account/email/change', 'account-email-change'],
   ['/api/submissions/create', 'submission-create'],
+  ['/api/submissions/batch-notify', 'submission-batch-notify'],
   ['/api/email-link/verify', 'email-link-verify'],
   ['/api/invite/accept', 'invite-accept'],
   ['/api/mailer', 'mailer'],

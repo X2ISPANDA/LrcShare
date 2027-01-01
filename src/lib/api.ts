@@ -511,6 +511,28 @@ export const api = {
     return null
   },
 
+  /** 批量投稿「批次结束」信号：只传批次 ID，数量与文案由服务端按实际入库条数生成后通知站长。
+   *  批量是逐首独立落库，服务端无法自行判断「整批已结束」，所以必须在循环结束后调一次。
+   *  幂等由服务端保证（同批次同数量 12 小时内只发一封）。 */
+  async notifyBatchSubmission(batchId: string): Promise<{
+    sent: boolean
+    skipped?: boolean
+    reason?: string | null
+    count: number
+  }> {
+    const body = await userFetch<{
+      success: true
+      sent: boolean
+      skipped?: boolean
+      reason?: string | null
+      count: number
+    }>('/api/submissions/batch-notify', {
+      method: 'POST',
+      body: JSON.stringify({ batch_id: batchId }),
+    })
+    return { sent: !!body.sent, skipped: !!body.skipped, reason: body.reason ?? null, count: Number(body.count) || 0 }
+  },
+
   /** 读取本人投稿详情（/submit?edit= 回填用；整包 song_data 按需拉取，不进列表）。
    *  - 待审核 / 被拒绝：mode='draft'，整包字段可编辑；
    *  - 已发布：需传 versionId，mode='published'，返回该歌当前元数据 + 该歌词版本信息（修改已发布内容）。 */

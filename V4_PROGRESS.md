@@ -2359,7 +2359,7 @@ sudo python3 /tmp/verify-compose-drift.py auth    # 差异总数: 0
    - `mail-templates.mjs`：原 `mailer.mjs` 的 `SITE_URL/HERO_BG/LOGO_URL/escapeHtml/humanizeMailError/generateEmailHTML/generateBatchEmailHTML` 原样搬入并抽出公共外壳 `renderShell`，新增 `generateAdminNotifyHTML`（站长通知，替代 `account-submissions.mjs` 里那套内联 HTML）。**现在只有一份模板**。
    - `notify-admin.mjs`：`sendAdminMail` / `notifyAdminSubmission({kind})`（`create`/`version`/`share`/`update`/`resubmit`/`withdraw`/`batch` 七种中文文案只在这一处定义）/ `sendReviewMail`（approve/reject/batch）/ `resolveSubmitterEmail` / `resolveShareRecipient` / `resolveAccountEmail`。统一流程：先写 `mail_logs` pending → 发信 → 回写 `sent`/`failed`（error 截断 500 字）；未配 SMTP / 未留邮箱 / 未配 `admin_email` 写 `skipped + reason`。站长收件人固定取 settings 的 `admin_email`，不接受外部 `to`。
 2. 接进所有创建/审核落点（全部在服务端、落库成功之后）：
-   - `submission-create.mjs`：新歌 → `create`；`song_data.type='song_version'`（既有的「补充版本」分支）→ `version`；批量投稿（`batch_id`）→ 在**批次首条**发一封 `batch`（避免一次批量 200 首刷屏）；歌曲分享 → `share`；`profile` 类型不发（不进审核队列）。
+   - `submission-create.mjs`：新歌 → `create`；`song_data.type='song_version'`（既有的「补充版本」分支）→ `version`；歌曲分享 → `share`；`profile` 类型不发（不进审核队列）。批量投稿（`batch_id`）在**首条**发过 `batch`，同日复改为「批次结束发一封」，见下文《批量投稿站长通知改回「批次结束发一封」》。
    - `account-submissions.mjs`：申请修改 → `update`；被拒稿重新提交 → `resubmit`；撤回 → `withdraw`。旧的 `notifyAdmin`/`notifyAdminWithdraw` 与 `getSmtp` 依赖一并删除。
    - `admin-submission-publish.mjs`：`publish` / `content-update` 成功后发审核通过邮件（stale 不发；`send_mail:false` 时跳过）；新增 `reject`（`items:[{id,reason}]`，条件更新 `status=pending` → rejected，按收件人合并发信，返回 `{updated,stale,mail}`）；新增 `review-result`（批量审核结束后一次性补发合并结果邮件，只发信不改状态）；新增 `share-review`（歌曲分享审核：状态 + `music_shares` 白名单字段 + 通知在同一处完成）。
    - `mailer.mjs`：**只剩 `action:'test'`**（后台「系统设置 → 发送测试邮件」在用），`loadSmtp` 复制品删除、改调 `_lib/smtp-config.mjs#getSmtp`；`notify/approve/reject/batch` 分支删除。
@@ -2391,3 +2391,49 @@ sudo python3 /tmp/verify-compose-drift.py auth    # 差异总数: 0
 **下一步（需确认）**：① 上线后用站长账号实测 `share-review` 与批量 `review-result`（含「同收件人多条合并成一封」）；② 观察一周 `mail_logs` 的 `failed/skipped` 占比，若 `skipped=投稿未留邮箱` 偏多，考虑在投稿页把邮箱设为必填；③ 把 `MusicSharesView` 的邮件预览也改成服务端预览（收件人口径只剩一处）。
 
 **未推送。**
+
+---
+
+## 2027-01-01 · 批量投稿站长通知改回「批次结束发一封」
+
+**背景（用户指出）**：上一节把批量投稿的站长通知放在「批次首条落库后」发，标题数量用的是前端传来的计划数 `batch_size`。这比旧实现（前端 `onBatchDone` 在整批循环结束后发一封、数量用实际成功数 `count`）倒退了：部分失败时「10 首」的通知后面实际只入库 7 首，数字会偏大。
+
+**根因**：批量投稿不是一次事务，而是前端逐首 `POST /api/submissions/create`（[`BatchSubmitPanel.vue`](./src/components/submit/BatchSubmitPanel.vue) 的 `for` + `await`，每首独立落库）。服务端收到任意一首时都无法知道这一批还有几首、是否已结束，只能拿到计划数——所以服务端**无法自己**等到「批次结束」。
+
+**改动（方案 A：把「批次结束」变成一次显式请求，数量与文案仍在服务端生成）**
+
+1. 新增 [`netlify/functions/submission-batch-notify.mjs`](./netlify/functions/submission-batch-notify.mjs)：`POST /api/submissions/batch-notify`，body 只有 `{ batch_id }`。
+   - `requireVerifiedUser` + `assertSameOrigin`；按 `batch_id + submitter_account_id = 当前账号` 查行（既是数量来源，也是越权边界）。
+   - `count` = **实际入库条数**；专辑名取该批任意一行的 `song_data.album`；标题 `《专辑》等 N 首歌曲` / `N 首歌曲`（与 `ADMIN_NOTIFY_KINDS.batch` 的 subject 拼合后不重复「批量投稿」）。
+   - 幂等：`mail_logs` 中同 `song_title`、`action='notify'`、12 小时内已存在则返回 `skipped`，前端重复点击/网络重试不刷站长邮箱。
+   - 无行（不存在或非本人）→ `{sent:false, reason:'批次不存在或无投稿'}`，不发信。
+2. [`submission-create.mjs`](./netlify/functions/submission-create.mjs)：删掉「批次首条发 `batch`」分支，`assertBatchOwner` 只保留归属校验（不再返回 `isFirst`）；有 `batch_id` 的投稿在本函数**不发**任何站长通知。
+3. 前端：[`api.ts`](./src/lib/api.ts) 新增 `notifyBatchSubmission(batchId)`；[`SubmitView.vue`](./src/views/SubmitView.vue) 的 `onBatchDone`（`BatchSubmitPanel` 的 `emit('done')`，即整批循环真正结束后）调用一次，fire-and-forget，失败只 `console.warn`，不影响投稿结果。
+4. 路由：`netlify.toml` redirect + [`deploy/server.mjs`](./deploy/server.mjs) 路由表各加一条（两处必须同时加，否则自建服务器 404）。
+
+**验证**：`node --check` 三个改动文件通过；`npm run type-check` 通过；生产实测见下一节。
+
+**未覆盖 / 风险**：① 批次幂等窗口 12 小时且按「标题（专辑+数量）」判定——同一天用同一专辑名、同样首数再投一批会被判为已通知（概率低，且只会少发一封站长通知，不影响审核）；② 用户如果在批次循环中被强关页面，`onBatchDone` 不会执行 → 这一批不会被通知（与旧前端行为一致，后台列表仍能看到待审条目）。
+
+---
+
+## 2027-01-01 · 邮件链路重构的生产实测记录（补）
+
+上线后（`DEPLOYED_COMMIT=5507143`）用站长与测试账号在生产 `127.0.0.1:3000` 跑真实 HTTP，每一步核对 `mail_logs`：
+
+| 场景 | 结果 |
+|---|---|
+| 普通账号提交「补充版本」投稿（原 bug 场景） | `201`；`mail_logs` 新增 `notify / sent / lrcshare@qq.com`，主题「补充版本：《…》待审核」 |
+| 单条驳回 `reject` | `200`，`{updated:[id], stale:[], mail:{sent:1}}`；`submissions.status=rejected` + 原因落库；`mail_logs` 新增 `reject / sent` |
+| 批量结果 `review-result`（同收件人 2 条） | `200`，合并成一封 `batch / sent`；投稿状态未变（只发信语义成立） |
+| 分享投稿 `music_share` | `201`；`mail_logs` 新增 `notify / sent`「新歌曲分享：…待审核」 |
+| `share-review` 通过（带 `contributor_id`） | `200`，`updated:true`、`mail:{sent:true}`；落库 `status=approved`、`contributor_id`、`approved_at` 正确；`approve / sent` |
+| `share-review` 重复点击（`expect_status=pending` 已不成立） | `updated:false, mail:null`，不重复发信 |
+| `share-review` 拒绝但原因为空 / 有原因 | `400 拒绝原因不能为空`（不落库不发信）/ `updated:true` + `reject / sent` |
+| 普通账号调审核接口（越权） | `401 未授权` |
+| 审核不存在的 id（边界） | `200`，`updated:[]`、`stale:[id]`、`mail:null` |
+| 清理 | 删除测试投稿 / 分享 / `mail_logs` 测试窗口行；`submissions` 回到 `approved 141 / rejected 19`、`music_shares` 2、`mail_logs` 14（基线） |
+
+**已知坑**：`share-review` 通过分支**依赖调用方带 `contributor_id`**（表上 `music_shares_approved_owner_chk` 要求 approved 必须有归属）。后台表单一直会带（[`MusicSharesView.vue`](./src/views/admin/MusicSharesView.vue) 的 `fields.contributor_id = cid`），实测正常。用户裁定：**不加兜底、不加校验**——分享必须登录才能提交，`submitter_account_id` 必然存在，「没有归属账号」是假想场景。
+
+**仍未覆盖**：① `publish` 通过后落库 + 通过邮件（需在生产真建歌手/专辑/歌曲/版本，清理成本高；发信层与 `reject`/`approve` 同一实现）；② SMTP 未配置 / 缺邮箱的 `skipped` 分支（需改线上 SMTP 配置）。

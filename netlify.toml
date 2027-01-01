@@ -98,6 +98,13 @@
   status = 200
   force = true
 
+# /api/submissions/batch-notify → function（批量投稿整批结束信号：服务端按实际入库条数发一封站长通知）
+[[redirects]]
+  from = "/api/submissions/batch-notify"
+  to = "/.netlify/functions/submission-batch-notify"
+  status = 200
+  force = true
+
 [[redirects]]
   from = "/api/email-link/verify"
   to = "/.netlify/functions/email-link-verify"
