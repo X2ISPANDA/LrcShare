@@ -1991,4 +1991,30 @@ E2E 清单结果：
 
 GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.yml` 都是 `disabled_manually`，只有 `deploy.yml` 是 `active`。所以「不含账号的 JSON 包」在生产上不会被定时产出；本轮加的闸门防的是**手动误用**（有人拿旧包或手动跑一次 dump 就当灾备）。
 
+### 2027-01-01 · 端到端实测（H1 / 多版本 / M1，真库 + 本机新代码）
+
+**搭法**：SSH 隧道 `-L 8001 -L 9998 -L 15432` → 本机 relay 9101（`/rest/v1`→8001、`/auth/v1`→9998）→ 本机 `FUNCTIONS_PORT=3101 node --env-file=<本地 api env> deploy/server.mjs`（跑的是含 H1/M1/M2 修复的新代码）→ 站长账号登录取 Cookie。测试数据用固定前缀 `st_e2e_*` 与标题 `E2E H1 TEST`，跑完清理。
+
+**结果（逐项）**
+
+| # | 场景 | 结果 |
+|---|---|---|
+| 1 | 建 H1 夹具：`create` 投稿，`lrc_text` 空 + 有 `versions` | 夹具建成功（lrc_text 为空、versions=1） |
+| 2 | 审核通过建歌 | PASS 200；歌 `published`、版本 1、主版本 1、行表 135 行 |
+| 3 | 他人（`ct_n1tyn1ne`）补充第二个版本（`type=song_version`） | PASS 200；版本数 2；refs 只含 `lyric_version_ids`（不含 song_id，符合 F4/F5 设计） |
+| 4 | 撤回建歌投稿 | PASS 200，`mode=recalled-keep-song`；投稿回 `pending`，refs 收缩为 `{recalled_from_song_id}`；**歌与对方版本保留**、版本数 1 |
+| 5 | **H1 核心**：空 lrc + versions 重新通过（写回原歌） | PASS 200，`action=republish`，写回同一首歌 `bb9e7b50…`，未新建第二首；行表 135 行、无 500 |
+| 6 | M1：投稿进垃圾箱 → 把整首歌彻底删掉 → 恢复 | PASS 409 `SONG_GONE`「原歌曲已被删除，无法恢复，请重新投稿」；投稿仍为已删除（不产生 approved 孤儿） |
+| 7 | 清理 | 残留投稿 0、残留歌 0；投稿基线回到 `approved=123 pending=17 rejected=19` |
+
+**实测发现的新问题（M3，本次 F4/F5 引出）**
+
+第 5 步通过后 `lyric_versions.is_primary` 计数为 **0**（撤回前是 1）。原因链：撤回按「只回收本条投稿自己的版本」删掉主版本 → 剩下的他人版本本身不是主版本 → 歌进入「有版本但无主版本」状态；H1 重新通过时 `rebuild_song_lyric_lines` 只在**需要新建版本**时才写 `is_primary=true`（`db/schema.sql:1629-1636`），复用既有版本时不会补主版本，因此主版本标记永久丢失。影响面：`is_primary` 用于歌曲页版本排序兜底（`src/lib/lyricLines.ts:1856`）、后台上传弹框默认主版本（`SongFormDialog.vue:1087`）、「我的投稿」主版本徽标——属展示与默认选中，不是数据丢失。修法待决策（见下一步）。
+
+**未覆盖**
+- 「作者本人彻底删除自己的版本」（`purgeSubmission`）与会话级越权分支：本次只跑了后台撤回与作者软删/恢复；彻底删除走同一 `countSongVersions` 判定，但没跑真实请求。
+- 停用账号（F9）、开放 API 配额（F8）等与服务端代理相关的分支仍未端到端。
+
+**未推送。**
+
 **未推送。**
