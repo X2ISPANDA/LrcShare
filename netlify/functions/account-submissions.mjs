@@ -31,7 +31,7 @@
  * - 站长（identity.auth_user.is_owner）修改免审直写，其他账号进审核（写 pending 行 + 邮件通知站长）。
  */
 import { getAuthPool } from './_lib/auth-db.mjs'
-import { getSmtp } from './_lib/smtp-config.mjs'
+import { notifyAdminSubmission } from './_lib/notify-admin.mjs'
 import { supabaseRest } from './_lib/supabase-rest.mjs'
 import { buildLyricSubmission } from './_lib/submission-payload.mjs'
 import {
@@ -873,66 +873,19 @@ function cachePathsOf({ refs, songId }) {
   return [...songIds.map(id => `/song/${id}`), '/songs', '/']
 }
 
-/** 站长通知邮件（修改/删除进审核、被拒稿重新提交时）：旁路，失败不影响用户提交结果 */
-async function notifyAdmin({ action, title, userName, detail }) {
-  try {
-    const { transporter, config } = await getSmtp()
-    if (!transporter || !config?.admin_email) {
-      console.warn('[account-submissions] 未配置 SMTP / admin_email，站长通知跳过')
-      return
-    }
-    // 三种来源文案：删除申请 / 修改申请 / 被拒稿重新提交
-    const kindText = action === 'delete' ? '删除' : (action === 'resubmit' ? '重新提交' : '修改')
-    const heading = action === 'resubmit' ? '收到一条重新提交的投稿' : `收到一条${kindText}申请`
-    const sentence = action === 'resubmit'
-      ? `修改了被拒绝的投稿《$TITLE$》并重新提交，请前往管理后台「投稿审核」处理。`
-      : `申请${kindText}已发布内容《$TITLE$》，请前往管理后台「投稿审核」处理。`
-    const safeTitle = String(title || '（未命名）').slice(0, 200)
-    const safeName = String(userName || '用户').slice(0, 100)
-    await transporter.sendMail({
-      from: config.user,
-      to: config.admin_email,
-      subject: `【LrcShare】用户${action === 'resubmit' ? '重新提交' : `申请${kindText}`}：《${safeTitle}》待审核`,
-      html: `<!doctype html><html lang="zh-CN"><body style="margin:0;background:#fdf2f8;padding:24px;font-family:Arial,'Microsoft YaHei',sans-serif;color:#374151">
-        <div style="max-width:560px;margin:0 auto;background:#fff;border-radius:16px;padding:30px">
-          <h2 style="color:#db2777;margin-top:0">${heading}</h2>
-          <p>用户 <b>${safeName.replace(/[<>&]/g, '')}</b> ${sentence.replace('$TITLE$', safeTitle.replace(/[<>&]/g, ''))}</p>
-          ${detail ? `<p style="font-size:13px;color:#6b7280">${String(detail).slice(0, 300).replace(/[<>&]/g, '')}</p>` : ''}
-          <p style="font-size:12px;color:#9ca3af;margin-top:24px">邮件由系统自动发送，请勿回复。</p>
-        </div></body></html>`,
-    })
-  } catch (e) {
-    console.error('[account-submissions] 站长通知邮件失败（不影响用户操作）:', e?.message || e)
-  }
-}
-
 /**
- * 撤回通知：用户把「待审核」内容撤回后必须告知站长。
- * 站长先收到过「待审核」通知，若不告知撤回，审核队列里的条目会无声消失。
+ * 站长通知（修改申请 / 被拒稿重新提交 / 撤回）：旁路，失败不影响用户操作。
+ *
+ * 2027-01-01 起统一走 `_lib/notify-admin.mjs`（唯一实现：中文文案 + HTML 模板 + mail_logs 落库）。
+ * 此前这里自己 createTransport + sendMail，既不写 mail_logs、也另有一套内联 HTML——
+ * 线上「通知发没发出去」在后台「发信日志」里查不到。
+ * @param {{kind: 'update'|'resubmit'|'withdraw', title?: string, userName?: string, detail?: string}} p
  */
-async function notifyAdminWithdraw({ title, userName, isUpdate }) {
+async function notifyOwner({ kind, title, userName, detail }) {
   try {
-    const { transporter, config } = await getSmtp()
-    if (!transporter || !config?.admin_email) {
-      console.warn('[account-submissions] 未配置 SMTP / admin_email，撤回通知跳过')
-      return
-    }
-    const safeTitle = String(title || '（未命名）').slice(0, 200)
-    const safeName = String(userName || '用户').slice(0, 100)
-    const what = isUpdate ? '修改申请' : '投稿'
-    await transporter.sendMail({
-      from: config.user,
-      to: config.admin_email,
-      subject: `【LrcShare】用户撤回${what}：《${safeTitle}》`,
-      html: `<!doctype html><html lang="zh-CN"><body style="margin:0;background:#fdf2f8;padding:24px;font-family:Arial,'Microsoft YaHei',sans-serif;color:#374151">
-        <div style="max-width:560px;margin:0 auto;background:#fff;border-radius:16px;padding:30px">
-          <h2 style="color:#6b7280;margin-top:0">用户撤回了一条待审核${what}</h2>
-          <p>用户 <b>${safeName.replace(/[<>&]/g, '')}</b> 撤回了《${safeTitle.replace(/[<>&]/g, '')}》的${what}，这条已从审核队列移除，<b>你现在无需审核它</b>。</p>
-          <p style="font-size:12px;color:#9ca3af;margin-top:24px">邮件由系统自动发送，请勿回复。</p>
-        </div></body></html>`,
-    })
+    await notifyAdminSubmission({ kind, title, userName, detail })
   } catch (e) {
-    console.error('[account-submissions] 撤回通知邮件失败（不影响用户操作）:', e?.message || e)
+    console.error(`[account-submissions] 站长通知(${kind})失败（不影响用户操作）:`, e?.message || e)
   }
 }
 
@@ -1040,8 +993,8 @@ async function handleEditDraft({ accountId, account, body }) {
   if (!ok) throw badRequest('该投稿已被处理，请刷新后重试', 409, 'STALE')
   if (wasRejected) {
     // 被拒绝后重新提交：站长需要知道队列里多了一条，按「重新提交」口径发通知
-    await notifyAdmin({
-      action: 'resubmit',
+    await notifyOwner({
+      kind: 'resubmit',
       title: titleFromSongData(built.song_data),
       userName: account?.name || built.user_name,
       detail: isUpdateRow ? '被拒绝的修改申请已修改并重新提交' : '被拒绝的投稿已修改并重新提交',
@@ -1249,7 +1202,7 @@ async function handlePublishedUpdate({ accountId, account, body }) {
     }
     throw e
   }
-  await notifyAdmin({ action: 'update', title, userName: account.name, detail: '申请修改已发布内容（歌曲资料 + 该歌词版本）' })
+  await notifyOwner({ kind: 'update', title, userName: account.name, detail: '申请修改已发布内容（歌曲资料 + 该歌词版本）' })
   return json({ success: true, data: { id: newRow.id, mode: 'review' } }, 201)
 }
 
@@ -1323,10 +1276,11 @@ async function handleRequestDelete({ accountId, account, body }) {
   // 撤回（待审核内容进垃圾箱 = 从审核队列撤回）：必须通知站长，
   // 否则他先收到「待审核」通知、随后条目无声消失
   if (row.status === 'pending') {
-    await notifyAdminWithdraw({
+    await notifyOwner({
+      kind: 'withdraw',
       title: titleFromSongData(row.song_data),
       userName: row.user_name,
-      isUpdate: row.type === 'update',
+      detail: row.type === 'update' ? '撤回了一条待审核的修改申请' : '撤回了一条待审核的投稿',
     })
   }
   return json({ success: true, data: { mode: 'applied', withdrew: row.status === 'pending' } })

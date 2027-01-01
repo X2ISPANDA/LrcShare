@@ -607,8 +607,6 @@ async function handleSubmit() {
     })
     submitted.value = true
     window.scrollTo({ top: 0, behavior: 'smooth' })
-    // 新投稿通知站长（fire-and-forget：邮件失败不影响投稿结果）
-    notifyAdminNewSubmission(name, songData.title)
   } catch (err: any) {
     console.error(err)
     ElMessage.error(err?.message || '网络错误，请稍后重试')
@@ -634,17 +632,6 @@ function continueSubmit() {
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
-/** 调用邮件服务（Netlify Functions mailer.mjs 的 notify action）通知站长收到新投稿 */
-function notifyAdminNewSubmission(userName: string, songTitle: string) {
-  const base = import.meta.env.VITE_MAIL_BASE as string | undefined
-  if (!base) return
-  fetch(base + '/api/mailer', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'notify', user_name: userName, song_title: songTitle }),
-  }).catch(() => {}) // 静默失败：通知是附带能力，不阻塞投稿流程
-}
-
 // ============ 批量投稿（BatchSubmitPanel 桥接：用户信息校验 + 单首提交） ============
 
 /** 面板逐首调用：校验账号身份（每首提交前都校验，会话失效也能拦住）+ 组装 payload（带批次 ID）+ 提交。
@@ -666,12 +653,11 @@ async function submitBatchOne(songData: any, batchId: string, batchSize: number)
   })
 }
 
-/** 面板全部提交完成：切成功页（复用单曲成功提示）+ 站长通知按批合并为一封 */
-function onBatchDone(count: number, summary: { album: string; batchId: string }) {
+/** 面板全部提交完成：切成功页（复用单曲成功提示）。
+ *  站长通知由服务端在「批次首条」落库后发出（一次批量只通知一封），前端不再发信。 */
+function onBatchDone(count: number, _summary: { album: string; batchId: string }) {
   submitted.value = true
   ElMessage.success(`批量投稿完成，共 ${count} 首已进入审核队列`)
-  const name = (user.value?.name || '').trim()
-  notifyAdminNewSubmission(name, `【批量投稿】${summary.album ? `《${summary.album}》` : ''}等 ${count} 首歌曲`)
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 </script>

@@ -2343,3 +2343,51 @@ sudo python3 /tmp/verify-compose-drift.py auth    # 差异总数: 0
 **下一步（需确认）**：① 低峰期真重建演练（`verify-compose-drift.py` 零差异 → `--force-recreate` → 验证登录/列表/`/rest/v1`）；② 把 `verify-compose-drift.py` 接进 `health-check.sh` 或独立 timer（漂移即告警）；③ 下次 `reload` 窗口把服务器 side 的 3 个 CRLF 文件归一为 LF 并同步「首页」注释；④ 找一台临时机器走一遍「47 文件 + dump 恢复」的同构迁移演练。
 
 **未推送。**
+
+### 2027-01-01 · 邮件通知改为「服务端统一触发 + 统一落库」（补充版本投稿不再漏通知）
+
+**背景（实测定论）**
+
+1. 「新投稿待审」通知只由前端投稿页 `fetch /api/mailer` 触发（`SubmitView.vue`、`MusicShareSubmitView.vue`）；**补充版本投稿**走 `VersionSubmitPanel` → `/api/submissions/create` 由服务端创建，全程**没有任何通知**（实测该路径 `mail_logs` 无记录、`api.log` 无相关日志）。
+2. 服务端 `account-submissions.mjs` 的 `notifyAdmin()` / `notifyAdminWithdraw()` 直接 `transporter.sendMail`，**不写 `mail_logs`**，失败只有一行 `console.error`——线上「这条通知发没发出去」在后台「发信日志」里查不到。
+3. 审核通过/驳回/批量邮件由后台页面调 `/api/mailer` 触发：管理员不刷新页面 / 关掉标签页就丢，同样不落库。
+
+**做了什么**
+
+1. 新增三份唯一实现（`netlify/functions/_lib/`）：
+   - `mail-log.mjs`：`insertMailLog` / `updateMailLog`，写失败一律不抛（日志是诊断，不能反过来阻断发信）；把 `mailer.mjs` 里私有的两份实现抽出来共用。
+   - `mail-templates.mjs`：原 `mailer.mjs` 的 `SITE_URL/HERO_BG/LOGO_URL/escapeHtml/humanizeMailError/generateEmailHTML/generateBatchEmailHTML` 原样搬入并抽出公共外壳 `renderShell`，新增 `generateAdminNotifyHTML`（站长通知，替代 `account-submissions.mjs` 里那套内联 HTML）。**现在只有一份模板**。
+   - `notify-admin.mjs`：`sendAdminMail` / `notifyAdminSubmission({kind})`（`create`/`version`/`share`/`update`/`resubmit`/`withdraw`/`batch` 七种中文文案只在这一处定义）/ `sendReviewMail`（approve/reject/batch）/ `resolveSubmitterEmail` / `resolveShareRecipient` / `resolveAccountEmail`。统一流程：先写 `mail_logs` pending → 发信 → 回写 `sent`/`failed`（error 截断 500 字）；未配 SMTP / 未留邮箱 / 未配 `admin_email` 写 `skipped + reason`。站长收件人固定取 settings 的 `admin_email`，不接受外部 `to`。
+2. 接进所有创建/审核落点（全部在服务端、落库成功之后）：
+   - `submission-create.mjs`：新歌 → `create`；`song_data.type='song_version'`（既有的「补充版本」分支）→ `version`；批量投稿（`batch_id`）→ 在**批次首条**发一封 `batch`（避免一次批量 200 首刷屏）；歌曲分享 → `share`；`profile` 类型不发（不进审核队列）。
+   - `account-submissions.mjs`：申请修改 → `update`；被拒稿重新提交 → `resubmit`；撤回 → `withdraw`。旧的 `notifyAdmin`/`notifyAdminWithdraw` 与 `getSmtp` 依赖一并删除。
+   - `admin-submission-publish.mjs`：`publish` / `content-update` 成功后发审核通过邮件（stale 不发；`send_mail:false` 时跳过）；新增 `reject`（`items:[{id,reason}]`，条件更新 `status=pending` → rejected，按收件人合并发信，返回 `{updated,stale,mail}`）；新增 `review-result`（批量审核结束后一次性补发合并结果邮件，只发信不改状态）；新增 `share-review`（歌曲分享审核：状态 + `music_shares` 白名单字段 + 通知在同一处完成）。
+   - `mailer.mjs`：**只剩 `action:'test'`**（后台「系统设置 → 发送测试邮件」在用），`loadSmtp` 复制品删除、改调 `_lib/smtp-config.mjs#getSmtp`；`notify/approve/reject/batch` 分支删除。
+3. 清理前端触发：`SubmitView.vue`（`notifyAdminNewSubmission` + 单曲/批量两处调用）、`MusicShareSubmitView.vue`（`notifyAdmin`）、`SubmissionsView.vue`（`notifyByEmail`/`emailMapOf`/`emailOf`/`parseEmail` 四个函数，改为只展示服务端 `data.mail` 的 `warnMailIssue`；单条驳回/批量拒绝/批量审核改走服务端 `reject` + `review-result`）、`MusicSharesView.vue`（`sendResultMail` 删除，通过/拒绝改走 `share-review`，保留只读的「通知邮箱」预览）。
+
+**验证（本地 `FUNCTIONS_PORT=3101`，真实 HTTP + 真实库；测试数据已清理）**
+
+| 场景 | 结果 |
+|---|---|
+| 用测试账号（`ct_n1tyn1ne`）创建一条补充版本投稿 | `201`，`mail_logs` 新增 `notify` / `【LrcShare】补充版本：《Intro》待审核》` / `sent` → `lrcshare@qq.com` |
+| 同一投稿撤回（`request-delete`，pending → 垃圾箱） | `200 withdrew:true`，`mail_logs` 新增 `notify` / `【LrcShare】用户撤回：《Intro》` / `sent` |
+| `request-update`（临时把一条已通过投稿的 `published_refs.lyric_version_ids` 指到其上线版本，测后已还原） | `201 mode:review`，`mail_logs` 新增 `notify` / `【LrcShare】用户申请修改：《只有最饥饿的时候才感觉自己犯天条了》待审核》` / `sent` |
+| 发信层边界：`to=''` / `to='a@b,c@d'` | `skipped`（`投稿未留邮箱` / `收件地址不是单个合法邮箱`），`mail_logs` 各一条 `skipped`，均不抛异常 |
+| 发信层正常：approve（带采纳摘要）/ batch（1 通过 1 拒绝）/ withdraw | 三封 `sent`，UTC 05:42 落到测试账号与站长邮箱 |
+| 收件人口径：`contact_value={}` + 账号 id | 回退到账号邮箱 `707651735@qq.com`（新增：contact 邮箱优先 → `auth_user.email` 兜底，`@legacy.invalid` 占位视为无邮箱） |
+| 清理 | 删除两条测试投稿、`mail_logs` 测试窗口 8 条、还原 `published_refs`；`submissions` pending+approved+rejected 计数回到 **160**（基线） |
+| 静态检查 | 改动过的 4 个 `.mjs` 全部 `node --check` 通过；`npm run type-check` 通过 |
+
+**文档同步**：`运维手册.md` 10.2「投稿/审核/站长通知邮件」行重写（唯一实现 + 前端禁止再调 `/api/mailer`）+ 文末「最后核对时间」；`AGENTS.md` 第 7 节代码地图「邮件」行改为新三件套；`src/data/changelog.ts` 追加一条用户可见变化。
+
+**未覆盖 / 风险**
+
+1. **管理端四个新分支（`reject` / `review-result` / `share-review` / `publish` 的 `send_mail` 语义）没有跑过真实 HTTP**：本地无站长口令（AGENTS 2.3 明确「没有可用口令时不要猜测登录」），`assertAdmin` 无法通过。已做的替代验证是直接调用 `_lib/notify-admin.mjs`（发信层逻辑）与 `node --check`/`type-check`；**接口层分支（鉴权之后的路由、条件更新、字段白名单）属「代码审读 + 类型检查」级证据**。风险：`share-review` 的字段白名单若与后台表单不一致，会导致「通过但字段没写入」。
+2. **批量驳回/批量审核的 `review-result` 合并口径变了**：修改申请不再随批次邮件展示「采纳/未采纳」摘要（迁移前批量邮件也没有），单条审核仍带摘要。
+3. **审核结果邮件现在同步在请求内发送**：SMTP 慢时会拉长审核接口响应（迁移前前端也是 await `callMailServer`，量级相同）。投稿创建路径仍是 fire-and-forget（不阻塞用户提交，最坏留一条 `pending` 日志）。
+4. **`admin-accounts.mjs` 的 `contact-emails` 动作**现在只剩 `MusicSharesView` 的「通知邮箱」预览在用（发信已不走它）；未删，属待收敛。
+5. 生产 `mail_logs` 只保留 14 天（`cleanup-mail-logs.sh`），排障要趁早。
+
+**下一步（需确认）**：① 上线后用站长账号实测 `share-review` 与批量 `review-result`（含「同收件人多条合并成一封」）；② 观察一周 `mail_logs` 的 `failed/skipped` 占比，若 `skipped=投稿未留邮箱` 偏多，考虑在投稿页把邮箱设为必填；③ 把 `MusicSharesView` 的邮件预览也改成服务端预览（收件人口径只剩一处）。
+
+**未推送。**

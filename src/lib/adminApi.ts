@@ -459,15 +459,15 @@ export const adminApi = {
 
   /**
    * 调用邮件服务（Netlify Functions，netlify/functions/mailer.mjs）。
-   * 端点统一为 /api/mailer，body: { action: 'test'|'approve'|'reject', ... }；
-   * SMTP 由服务端从 settings 表读取。未配置 VITE_MAIL_BASE 时静默跳过
-   * （与 v2 行为一致：邮件失败不阻塞审核）。
+   * 端点统一为 /api/mailer，2027-01-01 起**只支持 `action:'test'`**（后台「系统设置 → 发送测试邮件」）：
+   * 投稿/审核通知已改为服务端在落库成功后自动发送（`_lib/notify-admin.mjs`），前端不再触发。
+   * SMTP 由服务端从 settings 表读取。未配置 VITE_MAIL_BASE 时静默跳过。
    */
   async callMailServer(path: string, body: Record<string, unknown>): Promise<Record<string, any>> {
     const base = import.meta.env.VITE_MAIL_BASE as string | undefined
     if (!base) return { success: true, skipped: true, reason: '未配置邮件服务' }
-    // 管理端动作（test/approve/reject/batch）需携带登录会话供服务端校验；
-    // notify 由服务端免鉴权放行。未登录时无 Authorization 头，服务端返回 401 由调用方提示。
+    // 仅 test 动作（需登录会话）；服务端不再有 notify/approve/reject/batch。
+    // 未登录时服务端返回 401 由调用方提示。
     // 后台鉴权走 Better Auth 会话 cookie。原实现读的 supabase 实例是 persistSession:false，
     // 从来取不到 token，等于一直没带 Authorization（邮件失败不阻塞审核，所以没暴露）。
     const res = await fetch(base + path, {

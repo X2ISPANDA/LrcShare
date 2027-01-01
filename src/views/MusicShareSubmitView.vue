@@ -548,7 +548,6 @@ async function handleSubmit() {
     })
     lastTitle.value = form.title.trim()
     submitted.value = true
-    notifyAdmin(account.name, `【歌曲分享】${musicPlatformLabel(resolved.value.platform)} · ${form.title.trim()}`)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   } catch (e) {
     console.error('submit music share failed', e)
@@ -562,17 +561,6 @@ async function handleSubmit() {
   } finally {
     submitting.value = false
   }
-}
-
-/** 复用现有 mailer 的 notify 动作通知站长（与歌词投稿同端点，失败静默不阻塞） */
-function notifyAdmin(userName: string, songTitle: string) {
-  const base = import.meta.env.VITE_MAIL_BASE as string | undefined
-  if (!base) return
-  fetch(base + '/api/mailer', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'notify', user_name: userName, song_title: songTitle }),
-  }).catch(() => {})
 }
 
 function resetForm() {

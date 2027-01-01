@@ -920,23 +920,20 @@ async function refreshNotifyEmailPreview() {
   notifyEmailPreview.value = await resolveNotifyEmail()
 }
 
-/** 收集审核邮件参数（无邮箱时服务端自动 skipped） */
-async function sendResultMail(action: 'approve' | 'reject', resolvedCid?: string) {
-  const to = await resolveNotifyEmail(resolvedCid)
-  adminApi
-    .callMailServer('/api/mailer', {
-      action,
-      // 快照邮箱为空时回退账号资料邮箱（邮箱语义已并入 contact_value.email）
-      to,
-      user_name: form.submitter_name,
-      song_title: form.title,
-      ...(action === 'reject' ? { reject_reason: form.reject_reason } : {}),
-    })
-    .catch(e => {
-      // 与歌词审核一致：邮件失败不阻塞审核结果，仅提示
-      console.error('music share mail failed', e)
-      ElMessage.warning('审核已保存，但通知邮件发送失败（可在发信日志查看）')
-    })
+/**
+ * 展示服务端审核邮件的投递结果（`data.mail`）。
+ * 2027-01-01 起歌曲分享的审核结果邮件由服务端在落库成功后发送并写 `mail_logs`
+ * （唯一实现 `netlify/functions/_lib/notify-admin.mjs`），前端不再自己发信，只提示结果。
+ */
+function warnShareMail(mail: any, label: string) {
+  if (!mail) return
+  if (mail.skipped) {
+    console.warn(`[邮件未发送] ${label}:`, mail.reason)
+    ElMessage.warning(`${label}邮件未发送：${mail.reason || '原因未知'}（详见后台「发信日志」）`)
+  } else if (mail.sent === false) {
+    console.warn(`[邮件发送失败] ${label}:`, mail.error)
+    ElMessage.warning(`${label}邮件发送失败：${mail.error || '网络错误'}（详见后台「发信日志」）`)
+  }
 }
 
 // ============ 通过 / 保存 ============
@@ -1030,14 +1027,16 @@ async function doApprove() {
       })
       ElMessage.success('已添加并直接发布')
     } else if (mode.value === 'review') {
-      // 条件更新：仅当前状态仍为原状态才生效，防重复点击/并发审核
-      const updated = await adminApi.update(
-        'music_shares',
-        editingId.value!,
-        { status: 'approved', reviewed_at: now, approved_at: now, reject_reason: null, ...fields },
-        { filters: { status: originalStatus.value } },
-      )
-      if (!updated) {
+      // 落库 + 通知投稿人在服务端一次完成（POST /api/admin/submission-publish 的 share-review）：
+      // 条件更新「状态仍为原状态」防重复点击/并发审核；邮件由服务端发送并写 mail_logs
+      const res = await adminApi.submissionPublish<{ updated: boolean; mail: any }>({
+        action: 'share-review',
+        id: editingId.value!,
+        result: 'approve',
+        expect_status: originalStatus.value,
+        fields,
+      })
+      if (!res.updated) {
         ElMessage.warning('该分享已被处理过，已自动刷新')
         await load()
         showDialog.value = false
@@ -1050,7 +1049,7 @@ async function doApprove() {
         console.error('apply submitter profile request failed', e)
         ElMessage.warning('分享已通过，但账号资料更新/清空失败，请在「账号 / 作者」中手动处理')
       }
-      void sendResultMail('approve', cid)
+      warnShareMail(res.mail, '通过')
       ElMessage.success('已通过')
     } else {
       // edit：已通过记录的信息修正（不改时间/状态）
@@ -1090,20 +1089,21 @@ async function doReject() {
   if (saving.value || !editingId.value) return
   saving.value = true
   try {
-    const now = new Date().toISOString()
-    const updated = await adminApi.update(
-      'music_shares',
-      editingId.value,
-      { status: 'rejected', reject_reason: form.reject_reason.trim(), reviewed_at: now },
-      { filters: { status: 'pending' } },
-    )
-    if (!updated) {
+    // 驳回 + 通知投稿人在服务端一次完成；条件更新 status='pending'（已处理过的分享命中 0 行 → 不发信）
+    const res = await adminApi.submissionPublish<{ updated: boolean; mail: any }>({
+      action: 'share-review',
+      id: editingId.value,
+      result: 'reject',
+      expect_status: 'pending',
+      reason: form.reject_reason.trim(),
+    })
+    if (!res.updated) {
       ElMessage.warning('该分享已被处理过，已自动刷新')
       await load()
       showDialog.value = false
       return
     }
-    void sendResultMail('reject')
+    warnShareMail(res.mail, '拒绝')
     ElMessage.success('已拒绝')
     showDialog.value = false
     await load()

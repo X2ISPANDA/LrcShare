@@ -1353,59 +1353,38 @@ function collectNewArtists(edited: any) {
 }
 const newArtistsList = computed(() => (review.value ? collectNewArtists(review.value.edited_data) : []))
 
-/** 从 contact_value（JSONB）解析邮箱（英文键 email；'邮箱' 为旧数据兼容） */
-function parseEmail(row: any): string {
-  const cv = row.contact_value
-  try {
-    const obj = typeof cv === 'string' ? JSON.parse(cv || '{}') : (cv || {})
-    return obj['email'] || obj['邮箱'] || ''
-  } catch {
-    return ''
+/**
+ * 展示服务端审核邮件的投递结果（`data.mail`）：
+ * 2027-01-01 起审核邮件由服务端在落库成功后发送并写 `mail_logs`（唯一实现
+ * `netlify/functions/_lib/notify-admin.mjs`），前端不再自己发信，只负责把
+ * 「跳过 / 失败」提示出来（ElMessage + console 双通道）。未留邮箱、SMTP 未配置
+ * 等情况服务端会回 `skipped + reason`，原始记录在后台「发信日志」。
+ */
+function warnMailIssue(mail: any, label: string, who: string) {
+  if (!mail) return
+  if (mail.skipped) {
+    console.warn(`[邮件未发送] ${label} → ${who}:`, mail.reason)
+    ElMessage.warning(`${label}邮件未发送给 ${who}：${mail.reason || '原因未知'}`)
+  } else if (mail.sent === false) {
+    console.warn(`[邮件发送失败] ${label} → ${who}:`, mail.error)
+    ElMessage.warning(`${label}邮件发送失败（${who}）：${mail.error || '网络错误'}（详见后台「发信日志」）`)
   }
 }
 
 /**
- * 批量解析投稿邮箱：投稿记录 contact_value 优先；为空时回退查账号资料。
- * （老贡献者投稿不强制填邮箱，但其账号资料里有 → 审核结果邮件不该因此蒸发。）
- * 账号资料在 identity schema，浏览器读不到，统一经管理员账号服务批量取回，避免逐行 N+1。
+ * 展示「按收件人合并」后的投递汇总（`data.mail` = { sent, failed, skipped }）。
+ * 驳回（单条/批量）与批量审核的 review-result 返回的是汇总计数，不是单封结果，
+ * 提示口径必须分开，否则会把「3 个收件人未发」写成「原因未知」。
  */
-async function emailMapOf(rows: any[]): Promise<Map<string, string>> {
-  const map = new Map<string, string>()
-  const needLookup: any[] = []
-  for (const row of rows) {
-    const email = parseEmail(row)
-    if (email) map.set(row.id, email)
-    else if (row.contributor_id) needLookup.push(row)
-    else map.set(row.id, '')
+function warnMailSummary(mail: any, label: string) {
+  if (!mail) return
+  if (mail.failed) {
+    console.warn(`[邮件发送失败] ${label}: ${mail.failed} 封`)
+    ElMessage.warning(`${label}：${mail.failed} 封结果邮件发送失败，详见后台「发信日志」`)
   }
-  if (needLookup.length) {
-    try {
-      const ids = [...new Set(needLookup.map(r => r.contributor_id as string))]
-      const result = await adminApi.callAdminAccounts<{ items: { id: string; email: string }[] }>({
-        action: 'contact-emails',
-        ids,
-      })
-      const emailById = new Map((result.items || []).map(item => [item.id, item.email]))
-      for (const row of needLookup) {
-        map.set(row.id, emailById.get(row.contributor_id) || '')
-      }
-    } catch { /* 回退查询失败：保持无邮箱，由 notifyByEmail 提示 */ }
-  }
-  return map
-}
-const emailOf = (row: any) => emailMapOf([row]).then(m => m.get(row.id) || '')
-
-/** 发审核通知邮件：skipped/失败必须双通道可感知（ElMessage + console），禁止静默蒸发 */
-async function notifyByEmail(payload: Record<string, any>, label: string, who: string) {
-  try {
-    const r = await adminApi.callMailServer('/api/mailer', payload)
-    if (r?.skipped) {
-      console.warn(`[邮件未发送] ${label} → ${who}:`, r.reason)
-      ElMessage.warning(`${label}邮件未发送给 ${who}：${r.reason || '原因未知'}`)
-    }
-  } catch (e: any) {
-    console.warn(`[邮件发送失败] ${label} → ${who}:`, e?.message)
-    ElMessage.warning(`${label}邮件发送失败（${who}）：${e?.message || '网络错误'}`)
+  if (mail.skipped) {
+    console.warn(`[邮件未发送] ${label}: ${mail.skipped} 个收件人`)
+    ElMessage.warning(`${label}：${mail.skipped} 个收件人未发邮件（投稿未留邮箱或 SMTP 未配置），详见后台「发信日志」`)
   }
 }
 
@@ -1478,10 +1457,10 @@ async function approve(sub: ReviewItem | null) {
 }
 
 /** 发布一条投稿（状态占位 → 建艺术家/补 type → 资料副作用 → 专辑 → 歌曲 / 歌词版本 → 记录产物）。
- *  落库全部在服务端 netlify/functions/_lib/submission-publish.mjs（与站长免审直写共用同一份实现），
- *  前端只保留可读预检、审核结果邮件与提示。单曲审核与批量通过共用；
- *  silent 时逐条静默（批量场景由调用方汇总结果）。
- *  skipMail：批量按批合并邮件场景跳过单曲邮件（由调用方统一发 batch 邮件）。
+ *  落库与审核结果邮件都在服务端：落库走 netlify/functions/_lib/submission-publish.mjs
+ *  （与站长免审直写共用同一份实现），邮件走 _lib/notify-admin.mjs（前端只提示投递结果）。
+ *  单曲审核与批量通过共用；silent 时逐条静默（批量场景由调用方汇总结果）。
+ *  skipMail：批量按批合并邮件场景跳过单曲邮件（由调用方在批尾统一发 review-result）。
  *  返回 'ok' | 'missing'（新建艺术家未填 ID）| 'error' */
 async function publishSubmission(sub: any, newList: { item: any; types: string[] }[], silent = false, skipMail = false): Promise<'ok' | 'missing' | 'error' | 'stale'> {
   const sd = sub.edited_data
@@ -1521,6 +1500,15 @@ async function publishSubmission(sub: any, newList: { item: any; types: string[]
       base_song_data: isUpdate ? sub.song_data : undefined,
       approved_fields: isUpdate ? updateFields : undefined,
       new_artists: newList.map(e => ({ item: e.item, types: e.types })),
+      // 批量审核（skipMail）时单封通知跳过，结果邮件由批尾 review-result 合并成一封
+      send_mail: !skipMail,
+      // 修改申请：邮件正文展示的「已采纳 / 未采纳」中文标签（标签只在后台这一处维护）
+      ...(isUpdate
+        ? {
+            accepted_labels: UPDATE_FIELD_DEFS.filter(f => (Array.isArray(sub?.__updateFields) ? sub.__updateFields.includes(f.key) : true)).map(f => f.label),
+            rejected_labels: UPDATE_FIELD_DEFS.filter(f => (Array.isArray(sub?.__updateFields) ? !sub.__updateFields.includes(f.key) : false)).map(f => f.label),
+          }
+        : {}),
     })
     // stale = 该投稿已被处理过（重复点击/并发），提示同样关弹窗刷新
     if (result.status === 'stale') {
@@ -1547,11 +1535,9 @@ async function publishSubmission(sub: any, newList: { item: any; types: string[]
       } as any)
     }
 
-    // 3. 审核通过邮件：落库全部成功后才发（失败回滚绝不会重发）；邮件自身失败不阻塞发布
-    if (!skipMail) {
-      const to = await emailOf(sub)
-      notifyByEmail({ action: 'approve', to, user_name: sub.user_name, song_title: isProfile ? '资料更新' : isVersion ? ('补充版本：' + (sd.song_title || sd.title)) : sd.title }, '通过', sub.user_name)
-    }
+    // 3. 审核通过邮件：由服务端在落库成功之后发送并写 mail_logs（唯一实现 _lib/notify-admin.mjs），
+    //    这里只把「未发送 / 失败」提示出来；服务端已在 stale 时跳过发信，失败回滚绝不会误发
+    if (!skipMail) warnMailIssue((result as any)?.mail, '通过', sub.user_name)
 
     if (!silent) {
       const actionText = isProfile
@@ -1596,6 +1582,9 @@ async function approveContentUpdate(sub: any) {
     if (isPackage) {
       body.approved_fields = UPDATE_FIELD_DEFS.filter(f => updateApproved.value[f.key]).map(f => f.key)
       body.new_artists = newArtistsList.value.map(e => ({ item: e.item, types: e.types }))
+      // 邮件正文展示的采纳结果（中文标签）随请求带给服务端：标签只在后台这一处维护
+      body.accepted_labels = UPDATE_FIELD_DEFS.filter(f => updateApproved.value[f.key]).map(f => f.label)
+      body.rejected_labels = UPDATE_FIELD_DEFS.filter(f => !updateApproved.value[f.key]).map(f => f.label)
     }
     const result = await adminApi.submissionPublish(body)
     if (result.status === 'stale') {
@@ -1604,28 +1593,16 @@ async function approveContentUpdate(sub: any) {
       await load()
       return
     }
-    // 逐字段采纳结果以服务端为准（refs.approved_fields / not_approved_fields），前端只做中文标签映射
+    // 逐字段采纳结果以服务端为准（refs.not_approved_fields），前端只做中文标签映射用于提示
     const refs = (result as any)?.refs || {}
     const labelOfKey = (k: string) => UPDATE_FIELD_DEFS.find(f => f.key === k)?.label || k
-    const acceptedLabels = isPackage
-      ? (Array.isArray(refs.approved_fields)
-        ? refs.approved_fields.map(labelOfKey)
-        : UPDATE_FIELD_DEFS.filter(f => updateApproved.value[f.key]).map(f => f.label))
-      : []
     const rejectedLabels = isPackage
       ? (Array.isArray(refs.not_approved_fields)
         ? refs.not_approved_fields.map(labelOfKey)
         : UPDATE_FIELD_DEFS.filter(f => !updateApproved.value[f.key]).map(f => f.label))
       : []
-    const to = await emailOf(sub)
-    notifyByEmail({
-      action: 'approve',
-      to,
-      user_name: sub.user_name,
-      song_title: (isPackage ? '修改已发布内容：' : '修改歌词内容：') + (sub.edited_data?.title || ''),
-      // 反馈给投稿人：哪些字段已生效、哪些未采纳（邮件正文展示）
-      update_summary: isPackage ? { accepted: acceptedLabels, rejected: rejectedLabels } : undefined,
-    }, '通过', sub.user_name)
+    // 审核通过邮件由服务端在落库成功后发送（含上面的采纳/未采纳结果），这里只提示投递结果
+    warnMailIssue((result as any)?.mail, '通过', sub.user_name)
     ElMessage.success(isPackage
       ? `审核通过，已按勾选字段更新${rejectedLabels.length ? `（${rejectedLabels.join('、')} 未采纳，保持原值）` : ''}`
       : '审核通过，歌词内容已更新')
@@ -1648,21 +1625,19 @@ async function reject(sub: ReviewItem | null) {
       inputPattern: /.+/,
       inputErrorMessage: '拒绝原因不能为空',
     })
-    // 条件更新：仅 pending 可拒绝，已处理过的行命中 0 行 → 不发邮件
-    const upd = await adminApi.update('submissions', sub.id, {
-      status: 'rejected',
-      reject_reason: value,
-      rejected_at: new Date().toISOString(),
-    }, { filters: { status: 'pending' } })
-    if (!upd) {
+    // 驳回 + 通知投稿人在服务端一次完成（条件更新 status=pending：已处理过的行命中 0 行 → 不发信）
+    const res = await adminApi.submissionPublish<{ updated: string[]; stale: string[]; mail: any }>({
+      action: 'reject',
+      items: [{ id: sub.id, reason: value }],
+    })
+    if (!res.updated?.length) {
       ElMessage.warning('该投稿已处理过，自动跳过（未重复发信）')
       showReview.value = false
       showSongReview.value = false
       await load()
       return
     }
-    const to = await emailOf(sub)
-    notifyByEmail({ action: 'reject', to, user_name: sub.user_name, song_title: sub.song_data?.title, reject_reason: value }, '拒绝', sub.user_name)
+    warnMailSummary(res.mail, '拒绝')
     ElMessage.success('已拒绝')
     showReview.value = false
     showSongReview.value = false
@@ -1820,45 +1795,32 @@ async function batchReject() {
     })
     reason = value
   } catch { return }
-  let ok = 0
-  let stale = 0
-  const failed: string[] = []
-  /** 邮箱一次性解析（投稿记录优先，回退贡献者资料），避免逐行查询 */
-  const emailMap = await emailMapOf(rows)
-  /** 按提交人聚合邮件（一封合并邮件代替逐首单发） */
-  const mailGroups = new Map<string, { to: string; user_name: string; items: { title: string; result: 'reject'; reason?: string }[] }>()
-  for (const row of rows) {
-    try {
-      // 条件更新 status='pending'：已处理过的行命中 0 行 → 跳过，不计入、不发信
-      const upd = await adminApi.update('submissions', row.id, {
-        status: 'rejected',
-        reject_reason: reason,
-        rejected_at: new Date().toISOString(),
-      }, { filters: { status: 'pending' } })
-      if (!upd) { stale++; const local = submissions.value.find(s => s.id === row.id); if (local) local.status = 'rejected'; continue }
-      const to = emailMap.get(row.id) || ''
-      const key = `${row.user_name}||${to || ''}`
-      if (!mailGroups.has(key)) mailGroups.set(key, { to, user_name: row.user_name, items: [] })
-      mailGroups.get(key)!.items.push({ title: row.song_data?.title || '资料更新', result: 'reject', reason })
-      ok++
-      const local = submissions.value.find(s => s.id === row.id)
-      if (local) local.status = 'rejected'
-    } catch (e: any) {
-      failed.push(`「${row.song_data?.title || row.user_name}」`)
-    }
+  // 驳回 + 通知在服务端一次完成：条件更新 status='pending'（已处理过的行命中 0 行 → 跳过不发信），
+  // 同一收件人的多条在服务端合并成一封邮件。
+  let updatedIds: string[] = []
+  let staleIds: string[] = []
+  let mail: any = null
+  try {
+    const res = await adminApi.submissionPublish<{ updated: string[]; stale: string[]; mail: any }>({
+      action: 'reject',
+      items: rows.map(row => ({ id: row.id, reason })),
+    })
+    updatedIds = res.updated || []
+    staleIds = res.stale || []
+    mail = res.mail
+  } catch (e: any) {
+    ElMessage.error('批量拒绝失败：' + (e?.message || e))
+    return
   }
-  for (const g of mailGroups.values()) {
-    if (!g.to) continue
-    notifyByEmail({ action: 'batch', to: g.to, user_name: g.user_name, items: g.items }, '批量拒绝', g.user_name)
+  const ok = updatedIds.length
+  const stale = staleIds.length
+  for (const id of [...updatedIds, ...staleIds]) {
+    const local = submissions.value.find(s => s.id === id)
+    if (local) local.status = 'rejected'
   }
-  const noMail = [...mailGroups.values()].filter(g => !g.to).map(g => g.user_name)
-  if (noMail.length) {
-    console.warn('[邮件未通知] 未留邮箱且资料无邮箱:', noMail.join('、'))
-    ElMessage.warning(`未通知邮件（未留邮箱）：${noMail.join('、')}`)
-  }
+  warnMailSummary(mail, '批量拒绝')
   const staleTip = stale ? `，已处理过自动跳过 ${stale} 条（未重复发信）` : ''
-  if (failed.length) ElMessageBox.alert(`成功拒绝 ${ok} 条${staleTip}，失败 ${failed.length} 条：${failed.join('、')}`, '批量拒绝结果', { type: 'warning' })
-  else ElMessage.success(`已拒绝 ${ok} 条投稿${staleTip}`)
+  ElMessage.success(`已拒绝 ${ok} 条投稿${staleTip}`)
   clearSelection()
   await load()
 }
@@ -2183,32 +2145,30 @@ async function publishBatch() {
     const local = submissions.value.find(s => s.id === id)
     if (local) local.status = status
   }
-  /** 邮箱一次性解析（投稿记录优先，回退贡献者资料），避免逐行查询 */
-  const emailMap = await emailMapOf(batchRows.value.map(b => b.row))
-  /** 按提交人聚合的邮件结果（一封合并邮件覆盖该提交人本次被处理的所有投稿） */
-  const mailGroups = new Map<string, { to: string; user_name: string; items: { title: string; result: 'approve' | 'reject'; reason?: string }[] }>()
-  const mailKeyOf = (row: any) => `${row.user_name}||${emailMap.get(row.id) || ''}`
-  const addMailItem = (row: any, title: string, result: 'approve' | 'reject', reason?: string) => {
-    const key = mailKeyOf(row)
-    if (!mailGroups.has(key)) mailGroups.set(key, { to: emailMap.get(row.id) || '', user_name: row.user_name, items: [] })
-    mailGroups.get(key)!.items.push({ title, result, reason })
-  }
-  // 1) 拒绝行：直接落库（邮件合并到批尾发）。条件更新 status='pending'：已处理过的行命中 0 行，跳过不发信
-  for (const { row, sd, decision, rejectReason } of batchRows.value) {
-    if (decision !== 'reject') continue
-    const title = sd.title || row.user_name
+  /** 本次成功处理的条目（批尾一次性交给服务端合并发信）：{ id, result, reason? } */
+  const mailItems: { id: string; result: 'approve' | 'reject'; reason?: string }[] = []
+  // 1) 拒绝行：服务端一次落库（条件更新 status='pending'，已处理过的行命中 0 行 → 跳过不发信）。
+  //    send_mail:false —— 本次批量的结果统一在批尾按收件人合并成一封（与迁移前的「一封合并邮件」口径一致）
+  const rejectRows = batchRows.value.filter(b => b.decision === 'reject')
+  if (rejectRows.length) {
     try {
-      const upd = await adminApi.update('submissions', row.id, {
-        status: 'rejected',
-        reject_reason: rejectReason,
-        rejected_at: new Date().toISOString(),
-      }, { filters: { status: 'pending' } })
-      if (!upd) { stale++; markLocal(row.id, 'rejected'); continue }
-      addMailItem(row, title, 'reject', rejectReason)
-      rejected++
-      markLocal(row.id, 'rejected')
-    } catch {
-      failed.push(`「${title}」（拒绝失败）`)
+      const res = await adminApi.submissionPublish<{ updated: string[]; stale: string[]; mail: any }>({
+        action: 'reject',
+        items: rejectRows.map(b => ({ id: b.row.id, reason: b.rejectReason })),
+        send_mail: false,
+      })
+      const updatedSet = new Set(res.updated || [])
+      for (const b of rejectRows) {
+        if (updatedSet.has(b.row.id)) {
+          mailItems.push({ id: b.row.id, result: 'reject', reason: b.rejectReason })
+          rejected++
+        } else {
+          stale++
+        }
+        markLocal(b.row.id, 'rejected')
+      }
+    } catch (e: any) {
+      for (const b of rejectRows) failed.push(`「${b.sd.title || b.row.user_name}」（拒绝失败：${e?.message || e}）`)
     }
   }
   // 2) 通过行：发布链（单曲邮件跳过，合并到批尾发）
@@ -2241,22 +2201,25 @@ async function publishBatch() {
     )
     if (res === 'ok') {
       ok++
-      addMailItem(row, title, 'approve')
+      mailItems.push({ id: row.id, result: 'approve' })
       markLocal(row.id, 'approved')
     }
     else if (res === 'missing') skipped.push(`「${title}」新建艺术家未填 ID`)
     else if (res === 'stale') { stale++; markLocal(row.id, 'approved') }
     else failed.push(`「${title}」`)
   }
-  // 3) 邮件：按提交人合并成一封（未留邮箱的组汇总提示，不再静默）
-  for (const g of mailGroups.values()) {
-    if (!g.to) continue
-    notifyByEmail({ action: 'batch', to: g.to, user_name: g.user_name, items: g.items }, '批量结果', g.user_name)
-  }
-  const noMail = [...mailGroups.values()].filter(g => !g.to).map(g => g.user_name)
-  if (noMail.length) {
-    console.warn('[邮件未通知] 未留邮箱且资料无邮箱:', noMail.join('、'))
-    ElMessage.warning(`未通知邮件（未留邮箱）：${noMail.join('、')}`)
+  // 3) 邮件：本次批量的结果在服务端按收件人合并成一封（未留邮箱的由服务端记 skipped，这里提示数量）
+  if (mailItems.length) {
+    try {
+      const mailed = await adminApi.submissionPublish<{ mail: { sent: number; failed: number; skipped: number } }>({
+        action: 'review-result',
+        items: mailItems,
+      })
+      warnMailSummary(mailed.mail, '批量结果')
+    } catch (e: any) {
+      console.warn('[批量结果邮件失败]', e?.message || e)
+      ElMessage.warning(`结果邮件发送失败：${e?.message || '网络错误'}（审核结果已保存，可在后台「发信日志」核查）`)
+    }
   }
   batchPublishing.value = false
 
