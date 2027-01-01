@@ -15,6 +15,15 @@
 -- 注意：不要在本文件里用 \pset —— 它的确认信息（"Output format is unaligned."）
 -- 会被一起重定向进输出文件，混进 db/grants.sql 变成非法 SQL。格式由命令行的 -t -A 控制。
 
+-- 关于 export_schema 的排除（2027-01-01 复核，结论：现在不会造成恢复漂移）：
+--   生产实测（lrcshare_prod）proacl 为
+--     {=X/postgres, postgres=X/postgres, anon=X/postgres, authenticated=X/postgres, service_role=X/postgres}
+--   其中开头的 `=X/postgres` 就是 PUBLIC，等于「CREATE FUNCTION 时不写 ACL」的默认状态；
+--   所以基线不写它，恢复后函数重建回默认（PUBLIC 可执行），与生产实际权限仍然相等。
+--   排除只为少生成一条无意义的 REVOKE，不是特权豁免：
+--   一旦将来在生产收回 export_schema 的 PUBLIC / anon / authenticated 执行权，
+--   必须同时删掉下面两处 `proname <> 'export_schema'`，否则基线会与生产漂移。
+
 \echo -- ===== SCHEMA =====
 select format('GRANT %s ON SCHEMA public TO %I;', string_agg(p, ', ' order by p), r)
   from unnest(array['anon','authenticated','service_role']) r,

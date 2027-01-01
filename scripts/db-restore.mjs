@@ -673,6 +673,11 @@ async function main() {
     const idTables = Object.keys(dump.identity.tables || {})
     const idRows = idTables.reduce((s, t) => s + dump.identity.tables[t].length, 0)
     console.log(`   identity 账号库：${idTables.length} 张表，${idRows} 行`)
+  } else {
+    // 不含账号库的包恢复出来是一个「没有账号」的库：注册/登录/投稿归属全部失效。
+    // 不静默继续——生产账号库的灾备是 pg_dump 整库归档，不是这份 JSON 包。
+    console.warn('\n⚠️ 这个 dump 不含 identity 账号库：恢复后目标库没有任何账号（登录、投稿归属、后台权限全部失效）')
+    console.warn('   账号库请用 pg_dump 整库归档恢复（运维手册 7.3）；要用 JSON 包带账号，导出时必须配置 IDENTITY_DATABASE_URL')
   }
 
   if (opts.target === 'mysql') {

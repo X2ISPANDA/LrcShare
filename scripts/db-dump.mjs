@@ -293,7 +293,9 @@ async function main() {
   // ── identity 账号库导出（pg 直连；未配置时明确跳过，public 备份继续）──
   const identityUrl = process.env.IDENTITY_DATABASE_URL
   if (!identityUrl) {
-    console.warn('\n⚠️ 未配置 IDENTITY_DATABASE_URL，跳过 identity 账号库导出（public 备份继续）')
+    console.warn('\n⚠️ 未配置 IDENTITY_DATABASE_URL：本次 JSON 包只含 public 业务数据，**不含 identity 账号库**')
+    console.warn('   该包不能用于账号库灾备/恢复（恢复后目标库没有任何账号）；')
+    console.warn('   账号库的灾备走 pg_dump 链：ops/backup-db.sh 整库归档（public + identity 在同一份 .dump 里）。')
   } else {
     console.log('\n🔐 导出 identity 账号库...')
     const { Client } = await import('pg')

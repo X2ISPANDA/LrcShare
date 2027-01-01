@@ -1944,3 +1944,47 @@ E2E 清单结果：
 **文档**：本节；`运维手册.md` 3.x 巡检行 + 4.x 开放 API 配额口径 + 10.2 新增「账号停用/启用」行；`运维手册.md` 最后核对时间已更新。
 
 **未提交（待本次提交）、未推送。**
+
+### 2027-01-01 · 备份链核对（F10 + F20）+ L3 复核 + §3 只读实测
+
+**背景**
+复审遗留的最后几项里，F10/F20（备份链是否真覆盖 `identity` 账号库）、L3（`gen-grants.sql` 排除 `export_schema` 是否导致恢复漂移）都缺生产实测证据；§3 的端到端清单一直只有「未覆盖」。本节只做**只读核查 + 不改变线上行为的最小加固**，不部署、不碰生产数据。
+
+**改了什么**
+- **F20 / 配置落仓**：把服务器 `/opt/lrcshare/ops/backup-db.sh` 原样取回仓库 `deploy/server/ops/backup-db.sh`，两侧 `sha256sum` 实测同为 `f8030e5883f595286ad27735d32ca73d7dda6be06d62044a7c9240b1a80502c4`（逐字节一致）。
+- **F10 / 覆盖口径写清**：`运维手册.md` 7.2 增三条（整库含 `identity`；仓库副本与同步纪律；JSON 链不含账号）+ 7.3 恢复来源提示；10.2 新增「数据库备份与恢复来源（含账号库）」行。实测依据：`lrcshare_prod` 内 `identity` schema 11 张表、`identity.auth_user` 51 行，`BACKUP_DATABASES="lrcshare_prod"` 的 `pg_dump` 整库归档天然覆盖。
+- **`scripts/db-dump.mjs`**：未配 `IDENTITY_DATABASE_URL` 的告警从「跳过 identity 导出」改为明确写出后果（本次包不含账号、不能用于账号库灾备、账号走 `ops/backup-db.sh` 的 pg_dump 归档）。行为不变（仍继续导出 public）。
+- **`scripts/db-restore.mjs`**：dump 不含 `identity` 时新增显著告警（恢复后目标库没有账号，登录/归属/后台权限全部失效，账号库请用 pg_dump 归档）。**默认行为不变**，仍可继续恢复——避免打断既有演练/同步脚本。
+- **`db/gen-grants.sql`**：把「为什么排除 `export_schema`」连同生产 `proacl` 实测值写进注释，并写明撤销排除的条件（将来若在生产收回其 PUBLIC/anon 执行权，必须删掉两处 `proname <> 'export_schema'`）。
+- **`netlify/functions/admin-data.mjs`**：`applyFilters` 注释口径修正——同列覆盖的限制来自这里把 query 序列化成**普通对象**（同名键唯一），不是 PostgREST；实测 PostgREST 对重复同名参数会按 AND 处理。
+
+**L3 复核结论：不成立，不改逻辑**
+
+生产 `export_schema` 的 `proacl` 实测为 `{=X/postgres, postgres=X/postgres, anon=X/postgres, authenticated=X/postgres, service_role=X/postgres}`，开头的 `=X/postgres` 即 PUBLIC，等于「`CREATE FUNCTION` 不写 ACL」的默认状态。基线里不写它，恢复后函数重建回默认（PUBLIC 可执行），与生产实际权限**相等**，故不存在漂移。已把结论与撤销条件写进 `db/gen-grants.sql` 注释。
+
+**F18 复核结论：不成立（不是死前缀）**
+
+`/v/:code` 与 `/r/:code` 在 `src/router/index.ts:100,102` 有明确路由定义，组件 `VerifyShortLinkView.vue:46` / `ResetPasswordView.vue:39` 都消费 `route.params.code`，邮件侧 `_lib/auth.mjs:100,126` 正是用 `/r/${code}`、`/v/${code}` 生成短链。三处 `skipPrefixes`（`router/index.ts:92`、`DefaultLayout.vue:43`、`VerifyEmailView.vue:84`）是配合这两条短链页的「不套外壳/不被守卫改写」逻辑，不是残留。原复审「router 无定义」的判断有误，故不改。
+
+
+**§3 实测（已做，只读 + 一次可逆写入）**
+- **#6 F3 复跑**：`has_function_privilege` 三个歌词写函数 → `anon=f / authenticated=f / service_role=t`，与 `sql/59` 头部期望一致。
+- **#1 `and=` 与单条件混用**：SQL 基准（`created_at>=2026-11-01`=26、`id like 's17%'`=57、两者同时=0）与 REST `content-range` 计数完全一致（26 / 57 / 0），确认 `and=(col.gte.x)&col2=eq.y` 两条都生效。
+- **#2 写入 `select` 裁剪**：在 `banned_ips` 插入一行 TEST-NET-1（`192.0.2.7`，永不匹配真实客户端）→ `PATCH ...&select=id` + `Prefer: return=representation` 只回 `{"id":...}`；`select=*` 对照回全 5 列 → `DELETE` 204 → 残留行 0。
+- **#7 账号库覆盖**：`identity.auth_user` 51 行，与 pg_dump 整库同包。
+- **额外发现**：`export_schema` 的 `proacl` 含 PUBLIC/anon/authenticated，匿名 `POST /rest/v1/rpc/export_schema` 实测 200 且返回 127,007 字节 DDL（表/列/RLS/函数体）。是否收紧待决策（见未覆盖）。
+
+**未覆盖（原因 + 风险）**
+- **§3 的 #3（H1 空 lrc + versions 重新通过）、#4（双账号多版本撤回/删除/恢复）、#5（M1 删歌后恢复）**：都需要站长会话走审核/撤回链路，本机无站长口令；且属生产写入，未经确认不执行。风险＝H1/M1/M2 的修复只有代码级核对，没有真库回放证据。
+- **JSON 链在 GitHub Actions 的实际覆盖**：`IDENTITY_DATABASE_URL` 是仓库 secret，本地无法确认是否已配置；只能确认生产服务器 env 没有该键、且生产定时备份走的是 pg_dump 链。
+- **`export_schema` 对 anon 可执行**：属存量暴露（`/schema` 页本就公开展示结构，故影响面主要是函数体与 RLS 细则）。收紧需要生产 SQL（新脚本 `sql/60`），未执行。
+- **F15（ssl CA 校验）**：`_lib/auth-db.mjs:37` 仍是 `rejectUnauthorized: false`；改成严格校验需要生产给 CA（自签证书），待用户决策。
+
+**文档**：本节；`运维手册.md` 7.2 / 7.3 / 10.2（最后核对时间仍为 2027-01-01）；`.trae/交接说明-V4复审后待修-2027-01-01.md` §0。
+
+**用户决策（2027-01-01）**
+- `export_schema` 对 anon 可执行：**暂不动**（记为存量暴露，不新增 SQL、不改权限基线）。
+- `db-restore.mjs` 缺账号库：**保持显著告警、不拦**——生产定时备份是 pg_dump 整库（含账号），备份逻辑本身没问题；该告警只为「误用不含账号的旧 JSON 包」兜底。
+- 8 个 commit：**先不推送**（线上仍 `20441ba`）。
+
+**未推送。**
