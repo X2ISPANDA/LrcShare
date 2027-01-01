@@ -49,7 +49,8 @@
 | Relay | `127.0.0.1:9101`：`/rest/v1`→8001、`/auth/v1`→9998 |
 | SSH 隧道 | 本机 8001/9998 ← 服务器 8001/9998 |
 | 出站代理 | `127.0.0.1:7897`，**仅国际线路**（GitHub/npm/境外 API）；国内与自有服务器直连 |
-| 本机仓库 | git 跟踪 316 文件；`.env*`、`*.local`、`.trae/`、`/backup/` 被忽略 |
+| 本机仓库 | git 跟踪 316 文件；`.env*`、`*.local`、`.trae/`、`/backup/`、`/secrets/` 被忽略 |
+| 本地密钥汇总 | `d:\X2\lrcshare-v3\secrets\`（**已 `.gitignore` 排除，明文，只在本机**）：`00-密钥总览.md` 速查、`01-local-env/` 本地 env、`02-server-env/` 服务器 `/etc/lrcshare/*.env` 原件、`03-certs/` CF 与 PG 证书、`04-恢复说明.md` 回填路径。服务器 env 变更后要同步回 `02-server-env/` |
 
 ### 2.3 测试账号（不要在生产写真实用户数据）
 
