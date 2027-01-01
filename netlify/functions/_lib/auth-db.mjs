@@ -6,6 +6,7 @@
  * 使用 Pooler 连接串；函数实例内复用同一个 Pool，避免每次请求重新建连。
  */
 import { Pool } from 'pg'
+import fs from 'node:fs'
 
 /** @type {Pool | null} */
 let pool = null
@@ -25,6 +26,31 @@ export function getAuthDbSchema() {
   return schema
 }
 
+/**
+ * 认证库连接的 TLS 配置。
+ *
+ * 配 `AUTH_DB_CA_PATH`（生产指向 Postgres 自签证书
+ * `/opt/lrcshare/compose/pgssl/server.crt`，CN=lrcshare-postgres、SAN 含 IP 127.0.0.1）
+ * 即开启**严格校验**：证书链与主机名都必须匹配，冒充数据库的中间人会被直接断开。
+ * 未配置时保持旧的「加密但不校验证书」，兼容 Neon / 本地库等没有固定证书的环境。
+ *
+ * 配了 CA 却读不到时**不降级**：宁可让登录明确失败，也不要静默退回不校验。
+ */
+function resolveAuthDbSsl() {
+  const caPath = String(process.env.AUTH_DB_CA_PATH || '').trim()
+  if (!caPath) return { rejectUnauthorized: false }
+  let ca
+  try {
+    ca = fs.readFileSync(caPath, 'utf8')
+  } catch (error) {
+    throw new Error(`AUTH_DB_CA_PATH 指定的证书读取失败：${caPath}（${error?.message || 'unknown'}）`)
+  }
+  if (!ca.includes('BEGIN CERTIFICATE')) {
+    throw new Error(`AUTH_DB_CA_PATH 指向的文件不是 PEM 证书：${caPath}`)
+  }
+  return { ca, rejectUnauthorized: true }
+}
+
 export function getAuthPool() {
   if (pool) return pool
   const connectionString = getAuthDatabaseUrl()
@@ -34,7 +60,7 @@ export function getAuthPool() {
     max: Number.parseInt(process.env.AUTH_DB_POOL_MAX || '3', 10),
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 8_000,
-    ssl: { rejectUnauthorized: false },
+    ssl: resolveAuthDbSsl(),
     application_name: 'lrcshare-v4-better-auth',
     // 当前 pg-pool 会在新物理连接建立后等待该异步钩子，再把连接交给查询。
     // 不能用启动包 options=search_path：Neon Pooler 会拒绝该参数。

@@ -2023,6 +2023,31 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 - 「作者本人彻底删除自己的版本」（`purgeSubmission`）与会话级越权分支：本次只跑了后台撤回与作者软删/恢复；彻底删除走同一 `countSongVersions` 判定，但没跑真实请求。
 - 停用账号（F9）、开放 API 配额（F8）等与服务端代理相关的分支仍未端到端。
 
+### 2027-01-01 · F15 收紧：认证库连接改为严格校验证书（可配置）
+
+**背景**：`_lib/auth-db.mjs` 连接生产 PG 时写死 `ssl: { rejectUnauthorized: false }`——链路加密但不校验证书，理论上可被冒充的数据库骗走凭据。用户拍板「现在就收紧」。
+
+**先理清「是哪张证书」**（实测，运维手册 5.5 已写表）：
+
+| 用途 | 文件 | 有效期（实测） |
+|---|---|---|
+| 浏览器 ↔ Nginx | `/etc/ssl/lrcshare/origin.crt`（Cloudflare Origin Certificate，15 年） | 2026-12-29 → 2041-12-25 |
+| 函数 ↔ PostgreSQL | `/opt/lrcshare/compose/pgssl/server.crt`（PG 自签，`CN=lrcshare-postgres`，SAN=`DNS:postgres, DNS:localhost, IP:127.0.0.1`） | 2026-12-29 → 2036-12-26 |
+
+用户记忆中的「CF 15 年证书」是前者，**与数据库连接无关**；数据库用的是 PG 自己那张自签证书。PG 侧 `show ssl` = `on`、`ssl_cert_file=/pgssl/server.crt`、无 `ssl_ca_file`（即自签，自己就是信任根，SAN 已含 IP 127.0.0.1，所以按 IP 连接也能通过主机名校验）。
+
+**改了什么**：`_lib/auth-db.mjs` 新增 `resolveAuthDbSsl()`——读 `AUTH_DB_CA_PATH`，读到 PEM 就用 `{ ca, rejectUnauthorized: true }`（严格校验），未配置则保持旧行为（兼容 Neon/本地库）；**配了但读不到或非 PEM 直接抛错**，不静默降级。运维手册 6.1 加 `AUTH_DB_CA_PATH` 行、5.5 改成两张证书的对照表并写清续期方式。
+
+**验证（本机新代码 + 生产库，SSH 隧道 15432）**
+- 正确 CA（`pgssl/server.crt` 本地副本）→ 站长登录 `200`、`/api/account/profile` `200`。
+- 换成 CF origin 证书当 CA → `QUERY_ERR: self-signed certificate`（连接被拒），证明校验真的生效。
+- CA 路径不存在 → `AUTH_DB_CA_PATH 指定的证书读取失败`；文件不是 PEM → `不是 PEM 证书`（两种都直接抛错，不降级）。
+
+**未做完（需用户点头，属改生产）**
+1. 在 `/etc/lrcshare/api.env` 追加 `AUTH_DB_CA_PATH=/opt/lrcshare/compose/pgssl/server.crt`（该文件 `-rw-r--r--`，`lrcshare` 用户可读，无需改权限）。
+2. `systemctl restart lrcshare-api` 使其生效——**重启线上服务属红线操作，未执行**。
+3. 未加之前线上行为不变（仍「加密不校验」）。
+
 **未推送。**
 
 **未推送。**
