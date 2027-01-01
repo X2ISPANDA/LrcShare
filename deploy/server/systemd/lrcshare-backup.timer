@@ -1,0 +1,14 @@
+[Unit]
+Description=每小时触发 LrcShare 逻辑备份
+
+[Timer]
+# RPO 口径：每小时一份，最坏丢约 1 小时
+OnCalendar=hourly
+AccuracySec=1min
+RandomizedDelaySec=120
+# 服务器重启/长时间关机后补跑一次，不静默丢窗口
+Persistent=true
+Unit=lrcshare-backup.service
+
+[Install]
+WantedBy=timers.target

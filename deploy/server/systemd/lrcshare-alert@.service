@@ -1,0 +1,7 @@
+[Unit]
+Description=LrcShare 运维失败告警（%i）
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/lrcshare/ops/alert.sh %i

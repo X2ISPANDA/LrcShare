@@ -28,7 +28,7 @@
 |---|---|
 | 服务器 | `lrcshare@154.219.103.25`（Ubuntu 22.04.5，Node v22.24.0，Nginx 1.18.0） |
 | 代码 | `/opt/lrcshare/app/src`（**不是 git 仓库**，拷贝部署） |
-| 业务库 | `lrcshare_prod`（容器 `lrcshare-postgres`，宿主机 `127.0.0.1:15432`；2026-12-31 由 `lrcshare_restore_p3` 改名而来，改名时的配置备份与回滚脚本在服务器 `/root/dbrename-20261231/`） |
+| 业务库 | `lrcshare_prod`（容器 `lrcshare-postgres`，宿主机 `127.0.0.1:15432`；2026-12-31 由 `lrcshare_restore_p3` 改名而来，改名时的配置备份与回滚脚本在服务器 `/root/dbrename-20261231/`）；由 **另一个** compose project `lrcshare-data` 管理，权威文件 `/opt/lrcshare/compose/docker-compose.yml`，**仓库镜像 `deploy/server/compose/compose.data.yml`（逐字节一致）**，重建必须带 `--env-file /etc/lrcshare/data.env`（`POSTGRES_PASSWORD` 只在该文件），2027-01-01 `verify-compose-drift.py data` 实测零差异 |
 | 认证/REST | `lrcshare-restore-gotrue:9998`、`lrcshare-restore-postgrest:8001`（容器自身 `restart=no`，由 **`lrcshare-restore-containers.service`** 开机兜底 `docker start` + 就绪探针，已 enable；unit 源文件在 `deploy/server/systemd/`；由 `/opt/lrcshare/restore/phase3/compose.yml` + `compose.auth.yml` 管理，project `lrcshare-restore-p3`，手工重建时必须同时带两个 `-f` 和 `--env-file /etc/lrcshare/data.env`；**compose 与线上容器零差异**（2027-01-01 `deploy/server/ops/verify-compose-drift.py` 校验），仓库镜像 `deploy/server/compose/`，照文件重建即可复现） |
 | 云函数 | `lrcshare-api.service` → `127.0.0.1:3000` |
 | SSR | `lrcshare-web.service` → `127.0.0.1:3100` |
@@ -36,6 +36,7 @@
 | 环境文件 | `/etc/lrcshare/*.env`（root 600，**禁止把值写进文档/对话**） |
 | 备份 | `/var/backups/lrcshare/db/{hourly,daily}`，OSS 每日异地 |
 | 日志 | `/var/log/lrcshare/{api,backup,alert,cleanup-*}.log` |
+| 自建配置仓库镜像 | compose → `deploy/server/compose/`（3 份）；systemd unit/timer → `deploy/server/systemd/`（15 份）；Nginx 站点/片段 → `deploy/server/nginx/{sites-available,sites-enabled,conf.d,snippets}/`（7 份）；运维脚本 → `deploy/server/ops/`（22 份，其中 6 个是 unit `ExecStart` 依赖）。2027-01-01 实测 **47 个文件与服务器内容一致（44 个 sha256 相同，3 个仅服务器侧 CRLF 行尾不同）**；迁移全表见 `运维手册.md` 第 8 章「步骤 10：迁移所需文件地图」。改服务器配置/脚本必须同一次改仓库副本，反之亦然 |
 
 ### 2.2 本地
 
@@ -266,6 +267,9 @@ npm run build            # SSG 全量（会抓数据，慢）
 | 数据结构页 `/schema`（拓扑 + 时间线） | `src/lib/schemaGraph.ts`（唯一装配）、`sql/schema-graph.sql`、`scripts/gen-schema-history.mjs`、`deploy/server/ops/gen-schema-graph.sh` |
 | 站点状态接口 / 首页状态卡（`SystemStatus` 只挂在 `HomeView`，不在关于页） | `netlify/functions/status.mjs`、`src/components/SystemStatus.vue` |
 | 健康巡检与告警 | `deploy/server/ops/health-check.sh`、`deploy/server/ops/alert.sh` |
+| 运维脚本全量（`/opt/lrcshare/ops` 镜像，22 个） | `deploy/server/ops/`：备份 `backup-db.sh`／恢复演练 `p5-drill.sh`、`oss-restore-drill.sh`／巡检告警 `health-check.sh`、`alert.sh`／部署 `deploy.sh`、`auto-pull.sh`、`make-build-env.sh`／清理 `cleanup-api-usage.sh`、`cleanup-mail-logs.sh`／切换 `cutover.sh`、`cutover-rollback.sh`、`p6-domain-sim.sh`／OSS `oss-put.mjs`、`oss-get.mjs`／装环境 `setup-api.sh`、`make-app-keys.cjs`、`enable-preview-site.sh`、`nginx-preview.conf`／加固 `cf-only-ufw.sh`／验收 `p4b-tests.sh`／schema `gen-schema-graph.sh`。**被 systemd 单元 `ExecStart` 直接引用 6 个**：`auto-pull.sh`、`backup-db.sh`、`cleanup-api-usage.sh`、`cleanup-mail-logs.sh`、`health-check.sh`、`alert.sh`（其中 5 个由 `*.timer` 触发，`alert.sh` 由各 unit 的 `OnFailure=lrcshare-alert@%N.service` 触发）。明细见运维手册 8.10.1 |
+| 服务器自建配置（compose / systemd / nginx 镜像） | `deploy/server/compose/`（`compose.data.yml`=postgres、`compose.yml`+`compose.auth.yml`=postgrest/gotrue）、`deploy/server/systemd/`（14 个 unit/timer + `lrcshare-web.service.d/10-envfile.conf`）、`deploy/server/nginx/`（`sites-available/`、`sites-enabled/lrcshare`、`conf.d/`、`snippets/lrcshare-status.conf`） |
+| compose 与线上容器比对 / 迁移文件地图 | `deploy/server/ops/verify-compose-drift.py`（`auth`/`data` 两组，只读 inspect）、`运维手册.md` 第 8 章步骤 10 |
 
 ---
 

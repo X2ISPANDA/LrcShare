@@ -1,0 +1,18 @@
+[Unit]
+Description=LrcShare SSR web (并行验证，监听 127.0.0.1:3100)
+After=network.target docker.service
+
+[Service]
+Type=simple
+User=lrcshare
+WorkingDirectory=/opt/lrcshare/app/src
+ExecStart=/usr/bin/env node --max-old-space-size=512 /opt/lrcshare/app/src/deploy/web.mjs
+Restart=always
+RestartSec=3
+Environment=PORT=3100
+Environment=NODE_ENV=production
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

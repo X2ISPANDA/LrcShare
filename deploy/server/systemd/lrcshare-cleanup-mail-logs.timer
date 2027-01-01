@@ -1,0 +1,13 @@
+[Unit]
+Description=每周日 03:05(UTC) 触发发信日志清理，与源库 pg_cron『5 3 * * 0』等价
+
+[Timer]
+OnCalendar=Sun *-*-* 03:05:00
+AccuracySec=1min
+RandomizedDelaySec=600
+# 关机错过的窗口在下次开机后补跑一次
+Persistent=true
+Unit=lrcshare-cleanup-mail-logs.service
+
+[Install]
+WantedBy=timers.target

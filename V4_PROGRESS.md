@@ -910,7 +910,7 @@ E2E 清单结果：
 - `deploy/server/ops/health-check.sh`：每 5 分钟巡检磁盘/内存/容器/接口/备份/证书，写 `/var/lib/lrcshare/status.json`，异常汇总走 `alert.sh --text`，同组异常 6 小时内只发一次。
 - `deploy/server/ops/alert.sh`：在原脚本基础上支持 `--text "<正文>"`（健康巡检等非 systemd 场景），其余逻辑不变。
 - `deploy/server/systemd/lrcshare-health-check.service` / `.timer`：`OnBootSec=3min`、`OnUnitActiveSec=5min`。
-- `deploy/server/nginx/lrcshare-status.conf`：`location = /status.json` 直接静态返回巡检快照（不经过函数）。
+- `deploy/server/nginx/snippets/lrcshare-status.conf`（2027-01-01 由 `deploy/server/nginx/lrcshare-status.conf` 迁入，对齐服务器路径）：`location = /status.json` 直接静态返回巡检快照（不经过函数）。
 - 巡检脚本同时写两份同结构 JSON：`/var/lib/lrcshare/status.json`（函数读）与 `/srv/lrcshare/status/status.json`（Nginx 读，独立目录不受 `rsync --delete` 影响）。
 - 前端兜底：`/api/status` 失败自动退到 `/status.json`，并标注「巡检快照 · X 分钟前」，避免把 5 分钟前的数据当实时值。
 - 路由登记：`deploy/server.mjs` `EXACT_ROUTES` 增 `/api/status`；`netlify.toml` 增对应重定向（两处必须同时改）。
@@ -2231,5 +2231,97 @@ sudo python3 /tmp/verify-compose-drift.py          # 差异总数: 0
 3. 旧文件（服务器 `/opt/lrcshare/compose/docker-compose.yml` 的两段、本机 `backup/phase2|phase4|phase3`）**未删除也未加废弃标记**，仅在文档里登记为废弃——有人照它 `up` 仍会造出错误容器（服务器侧改动需单独确认）。
 
 **下一步（需确认）**：① 安排一次低峰期真重建演练（停 30 秒内），验证重建后登录/列表/`/rest/v1` 正常；② 把 postgres 的 compose 也镜像进 `deploy/server/compose/`；③ 把 `verify-compose-drift.py` 接进 `health-check.sh` 或独立 timer（漂移即告警）。
+
+**未推送。**
+
+### 2027-01-01 · 迁移文件地图补齐：postgres compose + systemd + nginx 全部镜像进仓库
+
+**背景**（承接上一节的未覆盖项 2）：`lrcshare-postgres` 的 compose 只存在于服务器 `/opt/lrcshare/compose/docker-compose.yml`，仓库里没有副本；`/etc/systemd/system/` 下 14 个 `lrcshare-*` 单元与 `/etc/nginx/` 下 7 个站点/片段也只有一半在仓库（`lrcshare-api.service`、`lrcshare-web.service`、`backup`/`cleanup` 两套 timer、`sites-available/*`、`conf.d/*` 全缺）。换机时照文档抄会漏参数，且没有任何机制能证明「仓库副本 == 服务器配置」。
+
+**做了什么（全程只读 inspect / config 干跑 + 写文件；未重建、未重启、未停止任何容器，未 `docker compose up/down`）**
+
+1. **A. postgres compose 入库**：服务器 `docker-compose.yml`（1496 B，project `lrcshare-data`，只剩 `postgres` 段）逐字节拉进 `deploy/server/compose/compose.data.yml`，两侧 sha256 同为 `fb63dc71…`。
+   - **密码键核对（只输出哈希前缀）**：`data.env` 的 `POSTGRES_PASSWORD` sha256 前 8 位 = `d06913fe`（len 45），容器 `Config.Env` 里的同名键 = `d06913fe`（len 45），**完全相同**；再用该值 `docker exec -e PGPASSWORD=… psql -tAc 'select 1'` 实测 **连接成功**。
+   - → 结论：**`/etc/lrcshare/data.env` 无需任何改动，本次没有新增/修改/备份该文件的任何字节**。重建只需带 `--env-file /etc/lrcshare/data.env`。
+2. **`verify-compose-drift.py` 扩到两组**：改成 `GROUPS`（`auth` = postgrest+gotrue，`data` = postgres），新增 ① `compose config -q` 的 stderr 必须为空（变量缺失即报差异）；② 挂载比对（命名卷按 `volumes.<k>.name` 解析后再比、bind 按宿主路径比、`read_only` 要比）；③ `mem_limit` 比对（`1536m` → `1610612736`）。`python3 verify-compose-drift.py [auth|data]`，退出码 0/1/2。
+3. **B. 服务器自建配置镜像**（26 个文件全字节级一致，无密钥值）：
+   - systemd 15 份 → `deploy/server/systemd/`（新增 `lrcshare-api.service`、`lrcshare-web.service`、`lrcshare-alert@.service`、`backup`/`cleanup-api-usage`/`cleanup-mail-logs` 的 `.service`+`.timer`、`lrcshare-web.service.d/10-envfile.conf`；原有 4 份复查一致）。
+   - nginx 7 份 → `deploy/server/nginx/{sites-available,sites-enabled,conf.d,snippets}/`（`sites-enabled/lrcshare` 单独留一份，因为它是**普通文件不是软链**且比 `sites-available/lrcshare` 多一行 `include status`；原 `deploy/server/nginx/lrcshare-status.conf` 迁到 `snippets/` 对齐服务器路径，避免第二份实现）。
+4. 服务器上发现的 3 个 **CRLF** 文件（`snippets/lrcshare-status.conf`、`health-check.service`、`health-check.timer`，历史从 Windows 侧推送所致）：仓库副本统一 **LF**（`core.autocrlf=true` 检出本来也会归一），内容逐行相同，验证方式写进文档（`diff <(tr -d '\r' < 服务器文件) 仓库文件`）。最终镜像口径：**25 个文件里 22 个 `sha256` 完全相同，3 个仅行尾不同**。
+
+**干跑与差异结果（实测）**
+
+```bash
+cd /opt/lrcshare/compose
+sudo docker compose -p lrcshare-data --env-file /etc/lrcshare/data.env config -q
+#   → exit=0，stdout 空，stderr 空（无告警）
+sudo docker compose -p lrcshare-data config -q
+#   → exit=0，但 stderr 告警：The "POSTGRES_PASSWORD" variable is not set. Defaulting to a blank string.
+#     （反证该变量只存在于 data.env，重建必须带 --env-file）
+sudo python3 /tmp/verify-compose-drift.py         # 差异总数: 0（auth 3 容器里 2 个 + data 1 个）
+sudo python3 /tmp/verify-compose-drift.py data    # 差异总数: 0
+sudo python3 /tmp/verify-compose-drift.py auth    # 差异总数: 0
+```
+
+`lrcshare-postgres` 逐项比对（`compose config` vs `docker inspect`）：
+
+| 比对项 | compose 解析值 | inspect 实测 | 结果 |
+|---|---|---|---|
+| image | `postgres:15.20-bookworm` | 同 | 一致 |
+| cmd | 10 个 `-c` 参数（shared_buffers/…/ssl_key_file） | 同 | 一致 |
+| entrypoint | 未写（镜像默认） | `["docker-entrypoint.sh"]` | 一致 |
+| restart | `unless-stopped` | `unless-stopped` | 一致 |
+| network | `lrcshare-data-internal` | `lrcshare-data-internal` | 一致 |
+| ports | `127.0.0.1:15432 → 5432/tcp` | 同 | 一致 |
+| 挂载 | 命名卷 `lrcshare-pgdata`(rw) + `init`(ro) + `pgssl`(ro) + `/var/backups/lrcshare`(rw) | 4 条全同（含 ro/rw） | 一致 |
+| mem_limit | `1536m` | `1610612736` | 一致 |
+| healthcheck | `pg_isready -U postgres -d postgres`，5s/5s/20/20s | 同 | 一致 |
+| env | 4 键（含 `${POSTGRES_PASSWORD}`） | 4 键 + 镜像默认 6 键 | 一致（哈希相同） |
+
+**失败路径验证**（证明脚本不会静默放过）：把 `ENV_FILE` 指向一个空 env 文件后只查 `data` 组 → 报 2 条差异（`compose config -q` 告警 + `POSTGRES_PASSWORD` 值不一致 `inspect_hash=d06913fe` / `compose_hash=e3b0c442` / `len_compose=0`），`EXIT=1`，且**不打印任何明文**。
+
+**文档同步**：`运维手册.md` 3.1 表格 + 3.1.2 sha256 清单 + **3.1.6 整节重写**（原「待补」改为「已镜像，零差异」，含实测参数表与重建命令）、2 章 `/opt/lrcshare/compose` 行、4.6/步骤 7 的 nginx 片段路径、**第 8 章新增「步骤 10：迁移所需文件地图」**（20 行 + 8.10.1 缺口 + 8.10.2 两个坑 + 一致性自查命令）；`AGENTS.md` 2.1 业务库行与新增「自建配置仓库镜像」行、第 7 节代码地图新增 2 行。
+
+**未覆盖 / 风险**
+
+1. **真重建仍未做**（`up -d --force-recreate`）——按约束不动生产。零差异只由 `config` + `inspect` 比对保证，未做停机重建演练；风险窗口在重建瞬间（postgres 短暂不可用 → 全站读写失败）。
+2. **`/opt/lrcshare/ops` 还缺 15 个文件没镜像**（详见运维手册 8.10.1）：其中 `cleanup-api-usage.sh`、`cleanup-mail-logs.sh`、`setup-api.sh` 是**运行必需品**（两个 timer 的 `ExecStart` 直接指向它们），迁移时漏掉会让 timer 到点失败、新机装不了 api.env。本次按任务范围只镜像 systemd/nginx/compose，未扩到 ops 全量。
+3. **仓库里的 CRLF 副本**是服务器现状的忠实镜像，但会让后续 diff 显示整文件变更；若决定统一为 LF，必须服务器与仓库同一次改。
+4. 未验证「把仓库副本拷回一台全新机器 → 起容器 → 站点可用」的完整链路（需要第二台机器 / 另起 project，本次无环境）。
+5. 发现的既有文档不一致（**未修**，与本次改动无关）：`运维手册.md` 7.6 写「关于页（`src/components/SystemStatus.vue`）」，而 `AGENTS.md` 第 7 节写「`SystemStatus` 只挂在 `HomeView`，不在关于页」；nginx `snippets/lrcshare-status.conf` 的注释也跟着写「关于页」。
+
+**下一步（需确认）**：① 把 `/opt/lrcshare/ops` 剩余 15 个脚本也镜像进 `deploy/server/ops/`（3 个运行必需品优先）；② 安排低峰期真重建演练（先 `verify-compose-drift.py` 确认零差异，再 `--force-recreate`，验证登录/列表/`/rest/v1`）；③ 把 `verify-compose-drift.py` 接进 `health-check.sh` 或独立 timer，漂移即告警；④ 修掉「关于页 vs 首页」的文档与 nginx 注释不一致（需先确认 `SystemStatus` 实际挂在哪个视图）。
+
+**未推送。**
+
+### 2027-01-01 · `/opt/lrcshare/ops` 全量镜像（22 个脚本入库，BLOCKER 清零）+「关于页→首页」修正
+
+**背景**：上一节把 compose / systemd / nginx 镜像进仓库后，`/opt/lrcshare/ops` 仍缺 15 个脚本，其中 `cleanup-api-usage.sh`、`cleanup-mail-logs.sh` 是两个 timer 的 `ExecStart` 目标 —— 迁移到新机时 timer 每次触发都会失败（并触发 `OnFailure` 告警），`setup-api.sh` 缺失则装不出 `api.env` 与 `lrcshare-api.service`。这是上一轮自评的 BLOCKER。
+
+**做了什么（全程只读 `ls`/`cat`/`sha256sum` + 写仓库文件；未执行任何脚本、未重启服务、未动容器）**
+
+1. 盘点：`/opt/lrcshare/ops` 共 **22 个文件、无子目录**（18 个 755 root:root、`oss-get.mjs`/`oss-put.mjs` 644 root:root、`make-app-keys.cjs`/`nginx-preview.conf` 644 lrcshare:lrcshare），全部为 LF。
+2. 逐个 `tar` 打包 → `scp` 拉取 → 按原名写入 `deploy/server/ops/`，**22 个 sha256 与服务器 22/22 完全相同**（无脱敏、内容零改动，见下）。
+3. **敏感值全量扫描结论：0 处需要脱敏**。扫描覆盖 `PASSWORD=|SECRET=|TOKEN=|apikey|Bearer|BEGIN * PRIVATE KEY|postgres://user:pass@|LTAI*|AKIA*|eyJ*` 以及「引号内 ≥16 字符字面量」：
+   - 命中项全部是**变量引用**，不是值。典型：`setup-api.sh` 从 `/etc/lrcshare/app-preview.env` 取 `PREVIEW_ANON_JWT`/`PREVIEW_SERVICE_ROLE_JWT`、从 `data.env` 取 `POSTGRES_PASSWORD`，`AUTH_SECRET` 用 `openssl rand -hex 32` 生成且已存在则复用；`p4b-tests.sh` 的 `ADMIN_PASSWORD`/`SEED_PASSWORD` 是 `openssl rand -hex 12` 运行时生成；`p5-drill.sh` 的 `admin@... postgres://authenticator:$ENC@` 里 `$ENC` 来自 `data.env`；`oss-put.mjs`/`oss-get.mjs` 全部读 `OSS_*` 环境变量。
+   - 唯一「带值」的是 `setup-api.sh:10` 默认 Origin `http://154.219.103.25`（服务器 IP，文档本就公开，非密钥），保留原样。
+4. 交叉核对 unit 依赖：`alert@`→`alert.sh`、`auto-pull`→`auto-pull.sh`、`backup`→`backup-db.sh`、`cleanup-api-usage`→`cleanup-api-usage.sh`、`cleanup-mail-logs`→`cleanup-mail-logs.sh`、`health-check`→`health-check.sh`——**6 个 `ExecStart` 目标现在全部在仓库里存在**。既有 7 个同名文件（`alert.sh`/`auto-pull.sh`/`backup-db.sh`/`deploy.sh`/`gen-schema-graph.sh`/`health-check.sh`/`make-build-env.sh`）核对后**无需更新**（原本就与服务器一致，`git status` 无变化）。
+5. 顺带修掉上一节列的文档不一致（`关于页` → `首页`）：证据是 `SystemStatus` 只在 `src/views/HomeView.vue` 被 `import` 与渲染，`src/components/SystemStatus.vue` 是唯一请求 `/api/status`、失败退 `/status.json` 的地方，`/about` 两者都不请求。改了 2 处：`运维手册.md` 7.6 那一行；`deploy/server/nginx/snippets/lrcshare-status.conf` 第 1 行注释。服务器侧注释**未动**（只改注释、不影响行为），等下次 `nginx -t && reload` 或部署覆盖。
+
+**镜像口径（实测）**：`deploy/server/` 镜像文件共 **47 个**（compose 3 + systemd 15 + nginx 7 + ops 22），**44 个 sha256 与服务器完全相同**；剩 3 个是服务器侧 CRLF 文件（`health-check.service`、`health-check.timer`、`snippets/lrcshare-status.conf`），前两个去 CR 后完全一致，第三个除 CR 外还有 1 行注释（关于页→首页）为本轮主动修改。
+
+**文档同步**：`运维手册.md` 第 8 章步骤 10 的 `/opt/lrcshare/ops` 行（7→22，标注 6 个 `ExecStart` 依赖）、**8.10.1 整节重写**（从「缺 15 个」改为 22 行全量清单表：权限/行数/被谁调用/timer 依赖 + 脱敏结论）、8.10.2 的 diff 命令与自查清单（25→47、22→44）、**新增 8.10.4**（关于页→首页的修正记录）、7.6 状态接口行；`AGENTS.md` 2.1 自建配置镜像行 + 第 7 节代码地图新增「运维脚本全量（22 个）」行；`V4_PROGRESS.md` 本节。
+
+**未覆盖 / 风险**
+
+1. **脚本只做了「入库」，没有逐个实跑验证**——按约束不动生产。因此 `p4b-tests.sh`（会建/删临时账号）、`p5-drill.sh`（会 `docker run` 一个 `lrcshare-drill-postgrest`）、`oss-restore-drill.sh`（会从 OSS 拉备份）三个「有副作用」的脚本在新机上的可用性**未验证**；`cutover.sh`/`cutover-rollback.sh`/`p6-domain-sim.sh` 涉及域名与证书切换，也未验证。
+2. **脚本依赖服务器专有路径与本地工具**，迁移时必须一并具备，否则脚本能拷过去但跑不起来：
+   - 固定路径：`/opt/lrcshare/app/src`、`/opt/lrcshare/ops`、`/etc/lrcshare/*.env`、`/var/backups/lrcshare`、`/var/log/lrcshare`、`/srv/lrcshare/{prod,preview,status}`；
+   - 本机工具：`docker`（含 `docker exec`/`run`/`inspect`）、`node`、`openssl`、`jq`、`curl`、`pg_dump`/`pg_restore`（容器内）、`ufw`（`cf-only-ufw.sh`）、`rsync`、`systemctl`。
+3. **`ops` 与 `/opt/lrcshare/app/src/deploy/server/ops` 是两份物理拷贝**（服务器上的运行态在 `/opt/lrcshare/ops`，仓库部署副本在 `app/src` 下）。本次只保证「仓库 ↔ `/opt/lrcshare/ops`」一致；`app/src` 下那份要等下次部署才会同步，两者在部署完成前必然有一段时间差——改脚本时以 `/opt/lrcshare/ops` 为运行事实，改完同一次改仓库。
+4. 服务器 `/etc/nginx/snippets/lrcshare-status.conf` 与仓库现在差「1 行注释 + CRLF」，属已知且已记录的差异（8.10.2 / 8.10.4），不影响运行。
+5. 未做「把 47 个文件拷到全新机器 → 全链路可用」的端到端演练（需要第二台机器），仍是下一次迁移演练的待办。
+
+**下一步（需确认）**：① 低峰期真重建演练（`verify-compose-drift.py` 零差异 → `--force-recreate` → 验证登录/列表/`/rest/v1`）；② 把 `verify-compose-drift.py` 接进 `health-check.sh` 或独立 timer（漂移即告警）；③ 下次 `reload` 窗口把服务器 side 的 3 个 CRLF 文件归一为 LF 并同步「首页」注释；④ 找一台临时机器走一遍「47 文件 + dump 恢复」的同构迁移演练。
 
 **未推送。**

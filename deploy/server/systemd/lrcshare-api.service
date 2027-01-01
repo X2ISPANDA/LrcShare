@@ -1,0 +1,23 @@
+[Unit]
+Description=LrcShare API 云函数运行时（netlify/functions 适配层）
+After=network.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+User=lrcshare
+Group=lrcshare
+WorkingDirectory=/opt/lrcshare/app/src
+EnvironmentFile=/etc/lrcshare/api.env
+ExecStart=/usr/bin/node deploy/server.mjs
+Restart=always
+RestartSec=3
+StandardOutput=append:/var/log/lrcshare/api.log
+StandardError=append:/var/log/lrcshare/api.log
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

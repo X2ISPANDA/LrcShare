@@ -1,0 +1,13 @@
+[Unit]
+Description=每天 03:15(UTC) 清理开放 API 用量（分钟桶 3h / 日桶 40d / 日志 31d）
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+AccuracySec=1min
+RandomizedDelaySec=600
+# 关机错过的窗口在下次开机后补跑一次
+Persistent=true
+Unit=lrcshare-cleanup-api-usage.service
+
+[Install]
+WantedBy=timers.target

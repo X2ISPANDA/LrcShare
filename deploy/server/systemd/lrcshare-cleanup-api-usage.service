@@ -1,0 +1,13 @@
+[Unit]
+Description=LrcShare 清理开放 API 配额计数桶与用量日志（cleanup_api_usage）
+Documentation=file:///opt/lrcshare/ops/cleanup-api-usage.sh
+After=docker.service
+Wants=docker.service
+OnFailure=lrcshare-alert@%N.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/lrcshare/ops/cleanup-api-usage.sh
+Nice=10
+TimeoutStartSec=600

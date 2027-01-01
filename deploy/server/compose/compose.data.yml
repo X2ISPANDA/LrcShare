@@ -1,0 +1,60 @@
+name: lrcshare-data
+
+services:
+  postgres:
+    image: postgres:15.20-bookworm
+    container_name: lrcshare-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: UTC
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=1GB
+      - -c
+      - work_mem=8MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - max_connections=100
+      - -c
+      - password_encryption=scram-sha-256
+      # 云函数侧 netlify/functions/_lib/auth-db.mjs 硬编码了 ssl 连接选项，
+      # 因此 PG 必须提供 TLS；证书为自签，仅用于本机/内网链路加密。
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/pgssl/server.crt
+      - -c
+      - ssl_key_file=/pgssl/server.key
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+      - ./pgssl:/pgssl:ro
+      - /var/backups/lrcshare:/backups
+    networks:
+      - data-internal
+    ports:
+      # SSH-tunnel/DBeaver access only; never bind 0.0.0.0 for PostgreSQL.
+      - "127.0.0.1:15432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    mem_limit: 1536m
+
+networks:
+  data-internal:
+    name: lrcshare-data-internal
+    driver: bridge
+
+volumes:
+  pgdata:
+    name: lrcshare-pgdata

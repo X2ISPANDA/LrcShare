@@ -1,0 +1,80 @@
+# Phase 4A 预览站点（临时）
+# 职责：静态产物 + /rest/v1、/auth/v1 前缀代理，全部经 Basic Auth 保护。
+# 服务器本机回环访问免认证，供 SSG 构建期取数使用。
+# 正式 vhost（443 + 真实域名 + /api 函数代理）在后续阶段替换本文件。
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+
+    root /srv/lrcshare/preview;
+    index index.html;
+
+    auth_basic "LrcShare Preview";
+    auth_basic_user_file /etc/nginx/lrcshare-preview.htpasswd;
+
+    server_tokens off;
+
+    # 禁止访问隐藏文件（保留 ACME 例外）
+    location ~ /\.(?!well-known) {
+        deny all;
+    }
+
+    # 带哈希的构建产物可长期缓存
+    location /assets/ {
+        add_header Cache-Control "public, max-age=604800, immutable";
+        try_files $uri =404;
+    }
+
+    # PostgREST：/rest/v1/xxx -> 127.0.0.1:8001/xxx
+    location /rest/v1/ {
+        # 该前缀自带 JWT + RLS 鉴权；且前端会自带 Authorization: Bearer，
+        # 若此处再要求 Basic Auth，浏览器无法合并两种凭证，会反复弹认证框。
+        auth_basic off;
+
+        proxy_pass http://127.0.0.1:8001/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 30s;
+    }
+
+    # GoTrue：/auth/v1/xxx -> 127.0.0.1:9998/xxx
+    location /auth/v1/ {
+        # 该前缀自带 JWT + RLS 鉴权；且前端会自带 Authorization: Bearer，
+        # 若此处再要求 Basic Auth，浏览器无法合并两种凭证，会反复弹认证框。
+        auth_basic off;
+
+        proxy_pass http://127.0.0.1:9998/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 30s;
+    }
+
+    # 云函数：/api/* -> 127.0.0.1:3000（deploy/server.mjs 适配 netlify/functions）
+    location /api/ {
+        # 与 /rest/v1 同理：前端请求会带 Authorization: Bearer 或会话 Cookie，
+        # 这里再叠加 Basic Auth 会让浏览器反复弹原生认证框。
+        auth_basic off;
+
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+        client_max_body_size 4m;
+    }
+
+    # vite-ssg 预渲染页：/song/<id> 对应 /song/<id>.html
+    location / {
+        try_files $uri $uri.html $uri/index.html /index.html;
+        add_header Cache-Control "no-cache";
+    }
+}

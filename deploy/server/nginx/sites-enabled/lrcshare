@@ -1,0 +1,186 @@
+# 正式站点 vhost（Phase 5 准备态；DNS 尚未切换，命中的只有直接访问 IP/域名的测试流量）
+#
+# 切流清单（顺序执行，缺一不可）：
+#   1. 删除本文件里 auth_basic / auth_basic_user_file 两行（预览口令）
+#   2. ssl_verify_client optional 改成 on，并在 CF 后台开启 Authenticated Origin Pulls
+#   3. root 由 /srv/lrcshare/preview 改为正式发布目录
+#   4. 把前端 VITE_SUPABASE_URL / VITE_API_BASE_URL / VITE_MAIL_BASE 换成 https://域名 并重建
+#   5. 同步更新 /etc/lrcshare/api.env 的 AUTH_APP_ORIGIN / AUTH_BASE_URL / AUTH_TRUSTED_ORIGINS
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name lrcshare.com www.lrcshare.com;
+
+    # Cloudflare Origin Certificate：只被 CF 边缘信任；浏览器看到的是 CF 边缘证书。
+    ssl_certificate     /etc/ssl/lrcshare/origin.crt;
+    ssl_certificate_key /etc/ssl/lrcshare/origin.key;
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:LRCSHARE_SSL:50m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    # Cloudflare Authenticated Origin Pulls（mTLS）：切流时把 optional 改为 on，
+    # 源站就只接受携带 CF 客户端证书的回源，绕开 CF 的直连会被拒。
+    ssl_client_certificate /etc/ssl/lrcshare/origin-pull-ca.pem;
+    ssl_verify_client on;
+
+    root /srv/lrcshare/prod;
+    include /etc/nginx/snippets/lrcshare-status.conf;
+    index index.html;
+    server_tokens off;
+
+    # 预览期仍要求口令；切流时删除下面两行。
+
+    location ~ /\.(?!well-known) {
+        deny all;
+    }
+
+    # 静态资源：先命中旧静态产物；SSR 新构建的 hash 包回落到 lrcshare-web
+    location /assets/ {
+        root /srv/lrcshare/prod;
+        add_header Cache-Control "public, max-age=604800, immutable";
+        try_files $uri @ssr_assets;
+    }
+
+    location @ssr_assets {
+        proxy_pass http://127.0.0.1:3100;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+    }
+
+    # PostgREST：/rest/v1/xxx -> 127.0.0.1:8001/xxx
+    location /rest/v1/ {
+        # 该前缀自带 JWT + RLS 鉴权；前端 fetch 会带 Authorization: Bearer，
+        # 若这里再叠加 Basic Auth，浏览器无法合并两种凭证，会反复弹原生认证框。
+        auth_basic off;
+
+        proxy_pass http://127.0.0.1:8001/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 30s;
+    }
+
+    # GoTrue：/auth/v1/xxx -> 127.0.0.1:9998/xxx（管理员登录）
+    location /auth/v1/ {
+        auth_basic off;
+
+        # CORS 预检接管（2026-12-30）：GoTrue v2.198 的 CORS 白名单不含 apikey，
+        # 而 supabase-js 的预检一定带 apikey → 预检被判失败 → 浏览器报 "Failed to fetch"。
+        # 只接管 OPTIONS，真实请求仍原样反代（GoTrue 自身响应已带 ACAO）。
+        if ($request_method = OPTIONS) {
+            add_header Access-Control-Allow-Origin $http_origin always;
+            add_header Access-Control-Allow-Credentials true always;
+            add_header Access-Control-Allow-Methods 'GET, POST, PUT, PATCH, DELETE, OPTIONS' always;
+            add_header Access-Control-Allow-Headers 'authorization, apikey, content-type, x-client-info, x-supabase-api-version, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version' always;
+            add_header Access-Control-Max-Age 86400 always;
+            add_header Vary Origin always;
+            return 204;
+        }
+
+        proxy_pass http://127.0.0.1:9998/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 30s;
+    }
+
+    # 云函数：/api/* -> 127.0.0.1:3000（deploy/server.mjs 适配 netlify/functions）
+    location /api/ {
+        auth_basic off;
+
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+        client_max_body_size 4m;
+    }
+
+    # 站内文档：保持静态（构建期由 sql/*.md 派生）
+    location ^~ /docs/ {
+        root /srv/lrcshare/prod;
+        try_files $uri $uri.html $uri/index.html =404;
+        add_header Cache-Control "no-cache";
+    }
+
+    # 私有路径（后台 / 账号 / 认证 / 旧投稿跳转）：静态 SPA 壳，不参与 SSR
+    location ~ ^/(admin|account|login|register|forgot-password|reset-password|verify-email|invite|submit)(/|$) {
+        try_files $uri $uri.html $uri/index.html /spa.html;
+        add_header Cache-Control "no-cache";
+    }
+
+    location ~ ^/(v|r)/ {
+        try_files $uri $uri.html $uri/index.html /spa.html;
+        add_header Cache-Control "no-cache";
+    }
+
+    # 渲染缓存清理端点：只允许服务端回环调用（后台写库后经 /api/admin/cache-purge 代调）。
+    # 切流后 `location /` 会把它一并反代到公网（实测 POST https://lrcshare.com/__cache/purge 曾返回 200），
+    # 任何人都能刷空渲染缓存，故在边缘直接 404。
+    location = /__cache/purge {
+        return 404;
+    }
+
+    # GoTrue 邮件链接落点：SITE_URL=https://lrcshare.com，链接形如 /verify?token=…
+    # 该路径由 GoTrue 处理（校验后 303 跳回站点），不能交给 SSR，否则是 404
+    location = /verify {
+        proxy_pass http://127.0.0.1:9998;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # 公开页面：运行时 SSR（lrcshare-web，127.0.0.1:3100）
+    # 内容变更（审核通过 / 用户删除）即时生效，不再依赖全量重建
+    location / {
+        proxy_pass http://127.0.0.1:3100;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 30s;
+        proxy_intercept_errors on;
+        error_page 502 503 504 = @static_site;
+    }
+
+    # Node 不可用时回退旧静态产物，避免整站 502
+    location @static_site {
+        root /srv/lrcshare/prod;
+        try_files $uri $uri.html $uri/index.html /index.html;
+        add_header Cache-Control "no-store";
+    }
+}
+
+# 正式域名的 HTTP 入口：先跳到 HTTPS（DNS 切过来后即生效；当前不会被命中）
+server {
+    listen 80;
+    listen [::]:80;
+    server_name lrcshare.com www.lrcshare.com;
+    return 301 https://$host$request_uri;
+}
+
+# SSR 内部取数入口（2026-12-30）：只监听回环，供 lrcshare-web 使用与公网一致的路径形式。
+# PostgREST/GoTrue 在 8001/9998 上服务根路径，而 supabase-js 固定拼 /rest/v1、/auth/v1，
+# 直连容器端口会 404/PGRST125，故在本机还原一级前缀，避免 SSR 走公网绕圈。
+server {
+    listen 127.0.0.1:8080;
+    server_name localhost;
+    location /rest/v1/ {
+        proxy_pass http://127.0.0.1:8001/;
+        proxy_set_header Host $host;
+    }
+    location /auth/v1/ {
+        proxy_pass http://127.0.0.1:9998/;
+        proxy_set_header Host $host;
+    }
+}
