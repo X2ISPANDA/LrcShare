@@ -2431,6 +2431,26 @@ sudo python3 /tmp/verify-compose-drift.py auth    # 差异总数: 0
 
 ---
 
+## 2027-01-01 · 修复后台「歌曲管理」有总数但列表空（`in` 过滤 TDZ）
+
+**现象**：后台「歌曲管理」分页显示「共 796 条」，表格是「暂无数据」；顶部红条「加载失败：后台数据服务暂时不可用」。其它后台页面正常。
+
+**证据**：`/var/log/lrcshare/api.log` 里失败请求全部是同一句 `[user-api] Cannot access 'value' before initialization` + `POST /api/admin/data 500`（成对出现，正好是该页补 `song_contributors` 与 `song_secrets` 的两个 `in` 查询）；主列表 `getPage('songs')` 是 200，所以总数还在。
+
+**根因**：[`admin-data.mjs`](./netlify/functions/admin-data.mjs) 的 `applyFilters` 中，`in` 分支写成
+`push(column, { op, value, fragment: ... })`，而这里的 `value` 解析到同一函数块内下方第 165 行的
+`const value = filter.value`（`for (const value of values)` 的 `value` 只活在循环内），执行到该行时尚未初始化 → TDZ `ReferenceError` → 整个 `in` 过滤 500。**由 `7339343`（同列多条件改 and 聚合）引入**：原实现是 `query[column] = ...`，改 `push(...)` 时把 `value` 一并抄了进去。
+
+**影响面**：所有走 `in` 过滤的后台查询——`SongsView`（`song_contributors` / `song_secrets`）整页空；`SubmissionsView` 的审核/详情弹框（`songs` / `song_contributors` / `lyric_versions` / `song_lyric_lines` / `albums`）读不到附属数据。不用 `in` 的页面不受影响。
+
+**修复**：`in` 分支不再传 `value`（query 组装处优先取 `only.fragment`，`in` 只走 fragment），并加注释说明 TDZ 陷阱。
+
+**验证**：`node --check` 通过；部署后用站长账号直打 `POST /api/admin/data`（`table: song_contributors`，`filters: [{column:'song_id', op:'in', value:[...]}]`）确认 200 且返回行。
+
+**未覆盖**：未用真实浏览器逐页点开核对（后台需站长会话），以接口级实测替代。
+
+---
+
 ## 2027-01-01 · 邮件链路重构的生产实测记录（补）
 
 上线后（`DEPLOYED_COMMIT=5507143`）用站长与测试账号在生产 `127.0.0.1:3000` 跑真实 HTTP，每一步核对 `mail_logs`：

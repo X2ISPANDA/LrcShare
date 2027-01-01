@@ -149,7 +149,9 @@ function applyFilters(query, filters) {
           throw badRequest(`in(${column}) 只接受字符串/数字/布尔`)
         }
       }
-      push(column, { op, value, fragment: `in.(${values.map(encodeInValue).join(',')})` })
+      // 只留拼好的 fragment：in 没有「单个值」，这里若写 value 会解析到下方同块作用域的
+      // `const value`（TDZ，运行时报 Cannot access 'value' before initialization）
+      push(column, { op, fragment: `in.(${values.map(encodeInValue).join(',')})` })
       continue
     }
 
