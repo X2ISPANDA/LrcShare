@@ -12,8 +12,10 @@
  *   SUPABASE_SERVICE_ROLE_KEY service_role 密钥（需要，因为要读 RLS 保护的表）
  *   OSS_REGION / OSS_BUCKET / OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET
  *   OSS_DB_BACKUP_PREFIX      可选，默认 db-backup
- *   IDENTITY_DATABASE_URL     可选，identity 账号库 pg 连接串；配置后账号库同包导出，
- *                             未配置时明确跳过并告警（public 备份继续）
+ *   IDENTITY_DATABASE_URL     identity 账号库 pg 连接串。**未配置时默认拒绝导出**：
+ *                             缺账号的包不是完整灾备，恢复后目标库没有任何账号。
+ *                             确需只要业务数据时，显式加 --allow-missing-identity
+ *                             （或 ALLOW_MISSING_IDENTITY=1）
  *
  * 输出：
  *   OSS key: {prefix}/YYYYMMDD-HHMMSS.json.gz
@@ -102,6 +104,9 @@ const OSS_PREFIX = process.env.OSS_DB_BACKUP_PREFIX || 'db-backup'
 const DRY_RUN = process.argv.includes('--dry-run')
 const SAVE_LOCAL = !process.argv.includes('--no-local')
 const NO_OSS = process.argv.includes('--no-oss')
+// 缺账号库时默认拦住，不让「看起来完整」的半份备份流出去
+const ALLOW_MISSING_IDENTITY =
+  process.argv.includes('--allow-missing-identity') || process.env.ALLOW_MISSING_IDENTITY === '1'
 // 支持 --output=PATH 和 --output PATH 两种写法
 const OUTPUT_IDX = process.argv.findIndex(a => a === '--output' || a.startsWith('--output='))
 let OUTPUT_PATH = null
@@ -114,6 +119,15 @@ if (OUTPUT_IDX !== -1) {
 }
 
 function checkEnv() {
+  // 账号库属于备份内容：REST 看不到 identity schema，只能靠这个连接串单独导出。
+  // 缺它就产出一份「只有业务数据、没有账号」的包——恢复后没有账号，这种包不该被当成灾备。
+  // 所以默认拒绝导出；确需只要业务数据时显式放行（--allow-missing-identity）。
+  if (!ALLOW_MISSING_IDENTITY && !process.env.IDENTITY_DATABASE_URL) {
+    console.error('❌ 缺少 IDENTITY_DATABASE_URL：本次导出包将不含 identity 账号库，恢复后目标库没有任何账号')
+    console.error('   同库直连串可复用 AUTH_DATABASE_URL（生产 /etc/lrcshare/api.env 里已有）')
+    console.error('   确实只需要业务数据、并接受「恢复后无账号」时，加 --allow-missing-identity 或 ALLOW_MISSING_IDENTITY=1')
+    process.exit(1)
+  }
   const missing = []
   if (!process.env.VITE_SUPABASE_URL) missing.push('VITE_SUPABASE_URL')
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY) missing.push('SUPABASE_SERVICE_ROLE_KEY')
@@ -293,7 +307,7 @@ async function main() {
   // ── identity 账号库导出（pg 直连；未配置时明确跳过，public 备份继续）──
   const identityUrl = process.env.IDENTITY_DATABASE_URL
   if (!identityUrl) {
-    console.warn('\n⚠️ 未配置 IDENTITY_DATABASE_URL：本次 JSON 包只含 public 业务数据，**不含 identity 账号库**')
+    console.warn('\n⚠️ 已显式跳过 identity 账号库（--allow-missing-identity）：本次 JSON 包只含 public 业务数据')
     console.warn('   该包不能用于账号库灾备/恢复（恢复后目标库没有任何账号）；')
     console.warn('   账号库的灾备走 pg_dump 链：ops/backup-db.sh 整库归档（public + identity 在同一份 .dump 里）。')
   } else {

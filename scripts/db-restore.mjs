@@ -61,10 +61,11 @@ const PHASE_ORDER = [
 function parseArgs() {
   const args = process.argv.slice(2)
   // 同时支持 --flag=value 和 --flag value 两种形式
-  const opts = { source: null, target: null, dryRun: false, truncate: false, backup: false, schema: false, targetEnv: 'default' }
+  const opts = { source: null, target: null, dryRun: false, truncate: false, backup: false, schema: false, targetEnv: 'default', allowMissingIdentity: false }
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
     if (a === '--dry-run') { opts.dryRun = true }
+    else if (a === '--allow-missing-identity') { opts.allowMissingIdentity = true }
     else if (a === '--truncate') { opts.truncate = true }
     else if (a === '--backup') { opts.backup = true }
     else if (a === '--schema') { opts.schema = true }
@@ -650,7 +651,7 @@ async function restoreToSupabase(dump, opts) {
 async function main() {
   const opts = parseArgs()
   if (!opts.source) {
-    console.error('用法：node scripts/db-restore.mjs --source ./backup/latest.json.gz --target mysql|supabase [--dry-run] [--truncate]')
+    console.error('用法：node scripts/db-restore.mjs --source ./backup/latest.json.gz --target mysql|supabase [--dry-run] [--truncate] [--allow-missing-identity]')
     process.exit(1)
   }
   if (!fs.existsSync(opts.source)) {
@@ -675,9 +676,15 @@ async function main() {
     console.log(`   identity 账号库：${idTables.length} 张表，${idRows} 行`)
   } else {
     // 不含账号库的包恢复出来是一个「没有账号」的库：注册/登录/投稿归属全部失效。
-    // 不静默继续——生产账号库的灾备是 pg_dump 整库归档，不是这份 JSON 包。
-    console.warn('\n⚠️ 这个 dump 不含 identity 账号库：恢复后目标库没有任何账号（登录、投稿归属、后台权限全部失效）')
-    console.warn('   账号库请用 pg_dump 整库归档恢复（运维手册 7.3）；要用 JSON 包带账号，导出时必须配置 IDENTITY_DATABASE_URL')
+    // 默认拒绝执行——错误/残缺的备份不该被当成可用备份跑完。
+    if (!opts.allowMissingIdentity && process.env.ALLOW_MISSING_IDENTITY !== '1') {
+      console.error('\n❌ 这个 dump 不含 identity 账号库：恢复后目标库没有任何账号（登录、投稿归属、后台权限全部失效）')
+      console.error('   已拒绝执行。恢复账号请用 pg_dump 整库归档（运维手册 7.3）；')
+      console.error('   确知只要业务数据、并接受「恢复后无账号」时，加 --allow-missing-identity 或 ALLOW_MISSING_IDENTITY=1')
+      process.exit(1)
+    }
+    console.warn('\n⚠️ 已显式放行：这个 dump 不含 identity 账号库，恢复后目标库没有任何账号（登录、投稿归属、后台权限全部失效）')
+    console.warn('   账号库请用 pg_dump 整库归档另行恢复（运维手册 7.3）')
   }
 
   if (opts.target === 'mysql') {

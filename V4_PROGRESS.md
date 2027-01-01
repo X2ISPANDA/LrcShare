@@ -1984,7 +1984,11 @@ E2E 清单结果：
 
 **用户决策（2027-01-01）**
 - `export_schema` 对 anon 可执行：**暂不动**（记为存量暴露，不新增 SQL、不改权限基线）。
-- `db-restore.mjs` 缺账号库：**保持显著告警、不拦**——生产定时备份是 pg_dump 整库（含账号），备份逻辑本身没问题；该告警只为「误用不含账号的旧 JSON 包」兜底。
+- `db-restore.mjs` 缺账号库：**改 fail-closed**（用户要求「错误的备份为什么让它跑」）——`db-dump.mjs` 缺 `IDENTITY_DATABASE_URL` 时**直接拒绝导出**，`db-restore.mjs` 遇到不含 `identity` 的包**直接拒绝恢复**；两端都留显式逃生口 `--allow-missing-identity` / `ALLOW_MISSING_IDENTITY=1`。
 - 8 个 commit：**先不推送**（线上仍 `20441ba`）。
+
+**JSON 链现状（2027-01-01 实测，用户判断正确）**
+
+GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.yml` 都是 `disabled_manually`，只有 `deploy.yml` 是 `active`。所以「不含账号的 JSON 包」在生产上不会被定时产出；本轮加的闸门防的是**手动误用**（有人拿旧包或手动跑一次 dump 就当灾备）。
 
 **未推送。**
