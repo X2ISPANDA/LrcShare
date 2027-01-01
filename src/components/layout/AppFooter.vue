@@ -23,7 +23,6 @@
         <RouterLink to="/support" class="hover:text-white">赞助</RouterLink>
         <RouterLink to="/schema" class="hover:text-white">数据结构</RouterLink>
         <a href="https://api.lrcshare.com/docs/" target="_blank" rel="noopener" class="hover:text-white">API</a>
-        <RouterLink to="/admin" class="hover:text-white">管理后台</RouterLink>
       </div>
       <!-- 技术徽标（shields.io）：只列当前实际运行的技术栈与云服务商 -->
       <div class="flex flex-wrap justify-center items-center gap-1.5 mt-3">
