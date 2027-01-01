@@ -2075,6 +2075,21 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 
 **未覆盖**：`purge`（彻底删除）在「历史歌 + 多版本」组合下未跑（会永久删数据，需专用测试歌）；`share-*` 三个动作未跑。
 
+### 2027-01-01 · purge / share-* 专用测试歌验证 + purge 兜底补齐
+
+**造数**（全部测试前缀，测完清零）：`s_test_purge_001`（两版本：`lv_test_p_a`=测试号、`lv_test_p_b`=`ct_owner`）、`s_test_purge_002`（单版本 `lv_test_p_c`）、分享 `platform_id=test_purge_0001`。踩坑：`songs` 有 AFTER INSERT 触发器 `trg_song_lyric_rebuild`，会自动建 legacy 主版本，造数需先删该版本再插自定义版本；`music_shares.norm_title` 是生成列，不能显式赋值。
+
+**结果**
+- 多版本歌：下线自己版本 `200 version-hidden`（他人版本 published、歌仍 published）；`purge` 该版本（传投稿 id）`200`，只删自己版本+歌词行，**他人版本与歌保留**，该歌投稿行被清理。
+- 单版本歌：下线 `200`（歌转 draft）；`purge` `200`，**整歌级联成立**（歌/版本/歌词行/疑问/投稿行全 0）。
+- 分享三步全通过：`share-delete` 置 `deleted_at` → `share-restore` 回 `approved` → 再删后 `share-purge` 行消失。
+- **缺陷**：`purge` 缺 `request-delete`/`restore` 的兜底链，传歌曲 id → `404`。前端走不到（彻底删除按钮只出现在垃圾箱条目，历史条目 id 虽为歌曲 id 但不在垃圾箱视图），属接口健壮性缺陷。
+- **修复**（`14f7eb8`）：`handlePurge` 复用同一条兜底链 + 传入 `account`，三条链查找规则一致。
+- **修复后复测**：`purge` 传歌曲 id + 不存在的版本 → 错误由「投稿不存在或不属于当前账号」变为「歌词版本不存在或不属于该歌曲」，证明确实走完兜底并命中投稿行；无任何数据变更（`subs=0`、版本与歌仍 `published`）。
+- **清理证明**：`songs` 796、`music_shares` 2（与测试前一致），测试歌/版本/分享/投稿/歌词行全 0；`s_xihong_023`、`s_jingye_002` 未受影响。
+
+**仍未覆盖**：`purge` 整条投稿（不带 `version_id`）的级联分支、分享恢复撞唯一索引的 `409 DUPLICATE_APPROVED`、越权 `purge` 他人版本的 403。
+
 ### 2027-01-01 · 收尾验收：恢复演练 + 配额/无效 key + 专辑弹窗
 
 **① 恢复演练（Gate 7 闭环，此前标「无法验证」）**
