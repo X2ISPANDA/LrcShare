@@ -111,7 +111,6 @@ function generateEmailHTML({ type, user_name, song_title, reject_reason, admin_e
     </div>
     <div style="background:#f9fafb;border-radius:8px;padding:20px;margin-bottom:30px;">
       <p style="margin:0 0 10px;font-size:14px;color:#6b7280;line-height:1.6;">${type === 'approve' ? `感谢您为 ${link} 做出的贡献！您的歌词作品将陪伴更多音乐爱好者。` : type === 'notify' ? `请前往 ${link} 管理后台及时审核处理。` : `感谢您对 ${link} 的关注与支持！期待您的下次投稿。`}</p>
-      ${type === 'approve' ? `<p style="margin:0;font-size:13px;color:#9ca3af;line-height:1.6;">备注：审核通过后 API 即时生效；网站页面不即时更新，将随网站自动部署一起上线，敬请留意。</p>` : ''}
     </div>
     <div style="text-align:center;padding-top:20px;border-top:1px solid #e5e7eb;">
       <p style="margin:0 0 8px;">${badge}</p>
@@ -185,7 +184,6 @@ function generateBatchEmailHTML({ user_name, items, admin_email }) {
     </div>
     <div style="background:#f9fafb;border-radius:8px;padding:20px;margin-bottom:30px;">
       <p style="margin:0 0 10px;font-size:14px;color:#6b7280;line-height:1.6;">感谢您对 ${link} 的关注与支持！期待您的下次投稿。</p>
-      ${approved.length ? `<p style="margin:0;font-size:13px;color:#9ca3af;line-height:1.6;">备注：审核通过后 API 即时生效；网站页面不即时更新，将随网站自动部署一起上线，敬请留意。</p>` : ''}
     </div>
     <div style="text-align:center;padding-top:20px;border-top:1px solid #e5e7eb;">
       <p style="margin:0 0 8px;">${badge}</p>

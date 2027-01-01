@@ -107,7 +107,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUiStore } from '@/stores/ui'
 import { logoUrl } from '@/lib/imageSource'
@@ -228,6 +228,24 @@ const activeMenu = computed(() => {
 // 抽屉打开时锁定页面滚动
 watch(menuOpen, open => {
   document.body.style.overflow = open ? 'hidden' : ''
+})
+
+/**
+ * 真实可视高度校准：部分手机浏览器（三星 Internet 等）的 `100vh` 取的是「大视口」，
+ * 比实际可视区高，导致抽屉底部菜单被推到屏幕外且无法滚动（body 已锁滚动）。
+ * 这里把 innerHeight 写进 --app-vh，抽屉高度按它算，resize / 转屏时更新。
+ */
+function syncViewportHeight() {
+  document.documentElement.style.setProperty('--app-vh', `${window.innerHeight / 100}px`)
+}
+onMounted(() => {
+  syncViewportHeight()
+  window.addEventListener('resize', syncViewportHeight)
+  window.addEventListener('orientationchange', syncViewportHeight)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', syncViewportHeight)
+  window.removeEventListener('orientationchange', syncViewportHeight)
 })
 </script>
 
@@ -394,11 +412,18 @@ watch(menuOpen, open => {
   position: fixed;
   top: 0; right: 0;
   width: 75%; max-width: 300px;
-  height: 100vh;
+  /* 不用 100vh：三星 Internet 等浏览器把 100vh 算成「大视口」，抽屉会比屏幕高、
+     底部菜单滑不到（body 此时已锁滚动）。--app-vh 由 JS 按 innerHeight 校准。 */
+  height: calc(var(--app-vh, 1vh) * 100);
+  height: 100dvh;
   background: #fff;
   box-shadow: -4px 0 20px rgba(0,0,0,0.1);
   z-index: 55;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  /* 最后一项不被系统手势条压住 */
+  padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   transform: translateX(100%);
   transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }

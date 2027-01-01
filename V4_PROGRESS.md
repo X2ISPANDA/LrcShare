@@ -2075,6 +2075,20 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 
 **未覆盖**：`purge`（彻底删除）在「历史歌 + 多版本」组合下未跑（会永久删数据，需专用测试歌）；`share-*` 三个动作未跑。
 
+### 2027-01-01 · 手机侧边菜单滑不到底 + 审核邮件过期备注
+
+**① 侧边菜单（三星 Internet 滑不到底，Chrome 正常）**
+
+- 根因：`src/components/layout/AppNavbar.vue#.mobile-menu` 用 `position: fixed; height: 100vh`，同时抽屉打开时 `document.body.style.overflow='hidden'`。三星等内核把 `100vh` 当成「大视口」，抽屉盒子高于可视区、底部条目落在屏幕外；body 又锁了滚动，抽屉自身因「盒子够高」不产生内部滚动 → 滑不到底。
+- 改动：JS 用 `window.innerHeight / 100` 写 CSS 变量 `--app-vh`（`mount` + `resize` + `orientationchange`，卸载时移除监听）；`.mobile-menu` 高度改 `calc(var(--app-vh, 1vh) * 100)` 并叠加 `100dvh`，补 `overscroll-behavior: contain`、`-webkit-overflow-scrolling: touch` 与 `padding-bottom: calc(16px + env(safe-area-inset-bottom))`。
+
+**② 审核邮件过期备注退役**
+
+- 原文（`netlify/functions/mailer.mjs:114` 单条通过、`:188` 批量通过）：「备注：审核通过后 API 即时生效；网站页面不即时更新，将随网站自动部署一起上线，敬请留意。」
+- 事实：SSR 缓存 TTL 60 秒（`deploy/web.mjs:32`），审核链路还会主动 `purgeRenderCache`，页面最多约 1 分钟内可见，与「下次部署」无关 → 该备注已误导，按用户要求**直接删除**两处。
+
+**验证**：`node --check mailer.mjs`、`npm run type-check` 均通过。**未覆盖**：真机（三星 Internet）复测——本地无法模拟该内核的 `100vh` 行为，需用户在手机上刷新后再确认。
+
 ### 2027-01-01 · purge / share-* 专用测试歌验证 + purge 兜底补齐
 
 **造数**（全部测试前缀，测完清零）：`s_test_purge_001`（两版本：`lv_test_p_a`=测试号、`lv_test_p_b`=`ct_owner`）、`s_test_purge_002`（单版本 `lv_test_p_c`）、分享 `platform_id=test_purge_0001`。踩坑：`songs` 有 AFTER INSERT 触发器 `trg_song_lyric_rebuild`，会自动建 legacy 主版本，造数需先删该版本再插自定义版本；`music_shares.norm_title` 是生成列，不能显式赋值。
