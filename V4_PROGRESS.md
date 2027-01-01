@@ -2471,3 +2471,58 @@ sudo python3 /tmp/verify-compose-drift.py auth    # 差异总数: 0
 **已知坑**：`share-review` 通过分支**依赖调用方带 `contributor_id`**（表上 `music_shares_approved_owner_chk` 要求 approved 必须有归属）。后台表单一直会带（[`MusicSharesView.vue`](./src/views/admin/MusicSharesView.vue) 的 `fields.contributor_id = cid`），实测正常。用户裁定：**不加兜底、不加校验**——分享必须登录才能提交，`submitter_account_id` 必然存在，「没有归属账号」是假想场景。
 
 **仍未覆盖**：① `publish` 通过后落库 + 通过邮件（需在生产真建歌手/专辑/歌曲/版本，清理成本高；发信层与 `reject`/`approve` 同一实现）；② SMTP 未配置 / 缺邮箱的 `skipped` 分支（需改线上 SMTP 配置）。
+
+---
+
+## 2027-01-01 · 开放 API 取消「跨歌词版本容器合并」（一个版本一份内容）
+
+**背景**：用户用 Lyrico 调 API 时发现，同一首歌有两个人分别投稿的 LRC（例：`s_gai_002`「超社会」有 `lv_9b9621b52016`(X2ISPANDA) 与 `lv_e6ed3a87d58e`(洺南) 两份），接口只返回一份。
+
+**根因**：`cloudflare/open-api.js` 的 `mergeVersionsForWord()`（`ad8c54b`，2026-09-02 引入）会把多个 `lyric_versions` 容器按 `lang|kind` 合并：同 key 高质量容器占坑、另一版整轨丢弃；不同 key（如另一版独有的译文/音译）则整轨补进来。多个容器是**不同投稿人各自独立提交的整份歌词**，断句/行数/时间戳互不相同，跨容器拼接会把两套歌词硬凑成一轨（B 版音译轨行数与 A 版原文不等时必然错位，`fillCommonRows` 又只能用 A 的原文去补 B 译文的缺口）。
+
+**决策（用户裁定）**：彻底取消跨容器合并——**一个版本一份内容，谁也不串谁**；同一容器内的原文/译文/音译天然同源，全部保留。用户明确「与其硬凑不如最后只保留一个版本」，加版本是「后投稿的比前面好才加」，不是无脑堆版本。
+
+**改动**（`cloudflare/open-api.js`）：
+- 删除 `mergeVersionsForWord()`，新增 `pickLyricContainer(versionMetas, linesByVersion, preferWord)`：只取**一个**容器，`source_vid` 全指向它；meta 行（`[ti:]`/`[ar:]` 等 `time_ms=null`）也只从该容器收集，不再把别的版本的 `[ti:]` 带出来。
+- 选容器序沿用 `sortLyricVersions`（`is_primary` → `ttml>enhanced>lrc` → 创建时间）；`preferWord=true`（`lyric_lines=1` / `ttml|enhanced|verbatim`）时先在有词级数据（行内 `<偏移ms>` 标签）的容器里挑，避免「主版本是行级 LRC」把词级 TTML 挡掉导致词级请求拿到 null；一个都没有时退回普通容器，交给原有 `hasWord` 资格门控返回 null（行级不许冒充 TTML）。
+- `fillCommonRows()` 补原文占位的规则**保留不变**（双语 LRC「同一时间戳固定 N 行一组」，译文缺行时必须照抄原文占位，否则播放器把下一行顶成译文；三行组时音译会被当成译文读），并把该理由写进函数注释，避免后续误删。
+- 同步清理所有「跨容器合并/占坑」注释与 `creditsOfVersions` 说明。
+
+**验证**：
+- `node --check cloudflare/open-api.js` 通过。
+- 合成数据对比新旧函数（同一份 `versionMetas/linesByVersion`）：① 两版同为 `zh|original` → 新 1 轨 / 旧 1 轨（旧版多带另一容器的 meta 行）；② 容器 A 只有原文、容器 B 有原文+音译 → 新只给 A，旧把 B 的 3 行音译拼到 A 的 2 行原文上（行列不等，正是错位来源）；③ meta 行只从选中容器取；④ 词级请求两边都选 TTML；⑤ 无行数据返回空数组。
+- 本地 `deploy/open-api.mjs#handleRequest` + SSH 隧道打真实库（`SUPABASE_URL` 指向本地 relay→8001）：`s_gai_002` 返回 1 轨（`zh|original`，主版本），`s_gai_005`（主版本=用户 LRC、次版本=LunaBeat TTML）`lyric_lines=1` 拿到 `zh|original|wordRows=64|src=ttml-hub`、`lyric_format=ttml` 正常合成；与新代码对比，差异只剩「不再带另一容器的 meta 行」与「不再拼另一容器的语言轨」。
+
+**未覆盖 / 下一步**：① 指定版本取歌词（`/v1/song`、`/v1/lyric` 的 `lyric_version_id` 参数）尚未实现——这是 Lyrico 插件把多版本拆成多条搜索结果后「按版本 + 按请求格式」取词的前提（当前无法为指定 TTML 版本单独输出 LRC）；② 插件侧多版本拆条（`searchSongs` 按 `lyric_versions` 展开、`id = <songId>~<versionId>`）未开工，等参数定了再做。
+
+**补充（同日完成）**：上面两项已实现。
+- API：`/v1/song/:id`、`/v1/lyric/:id` 新增 `lyric_version_id`，`buildLyricFields` 内以 `scopedMetas` 圈定单版本（顶层 comment、纯 ttml 兜底、ttml head 同步圈定）；版本号不存在返回 `404 lyric version not found`。格式转换仍是 API 原有合成路径（`lyric_format=line|enhanced|verbatim|ttml`），现在可以「指定任意版本 + 指定格式」。
+- 插件（`lyrico-plugin` 1.7.2 / versionCode 16）：`enrichSong` 收集 `lyric_versions`（只收有 `id` 的真实版本，TTML 派生的 enhanced/verbatim 不算）→ `expandVersions()` 把多版本歌拆成多条结果（`id = <songId>~<versionId>`，标题/艺术家/专辑一律不动，`fields.comment` 跟随版本署名）→ `getLyrics` 从 `song.id` 的 `~` 后缀还原版本（不依赖宿主回传 `internal`），所有详情请求带 `lyric_version_id`。
+- 验证（本地 `handleRequest` + SSH 隧道打真实库，插件用同步 `Platform.http` 桩驱动）：`超社会` 返回 2 条（`s_gai_002~lv_9b96…`=X2ISPANDA / `~lv_e6ed…`=洺南），各自 `getLyrics` 正常（两版正文完全相同、仅署名不同，已核对到行级差异）；`虎山行` 返回 2 条且内容确实不同——LRC 版 101 行纯文本（词级=false），TTML 版 64 行逐词数组（词级=true），证明「按版本 + 按格式」生效；单版本歌（`爱情disabled`）仍是 1 条、id 不变；不存在的 `lyric_version_id` 返回 404。
+- 未覆盖：新 API 代码尚未部署到生产（生产仍无 `lyric_version_id`，插件 1.7.2 对多版本歌会请求到 404，需先发 API 再发插件）；未在真机 Lyrico 跑过。
+
+---
+
+## 2027-01-01 · 后台歌曲管理新增「只看含我的歌词版本」筛选（站长作品口径）
+
+**背景**：站长在「我的投稿」里搜不到《超社会》，但「歌曲管理」能看到自己那版歌词、贡献者也确实是自己。
+
+**根因（生产库实测）**：`s_gai_002` 有两个歌词版本——`lv_9b9621b52016`（`contributor_id=ct_owner`，2026-08-30，`is_primary=t`）与 `lv_e6ed3a87d58e`（投稿用户，2027-01-01 由 `submissions a9c99fd4` 审核通过写回）。但该歌的 `songs.contributor_id` 是投稿用户（2023-03-02 建歌），而账号页 lyric 页签的历史兜底按 `songs.contributor_id` 判定（`account-submissions.mjs` 的 `contributor_id: eq.${uid}`），投稿记录又只覆盖走流程的版本 → 站长这版两头都不命中。全库只有 1 条这种「歌词是我的、歌不是我的」记录。另查：`published_refs` 引用该版本的投稿为 0 行，2026-08-30 当天也无相关投稿，确认该版本是**直接入库、从未经过投稿流程**。
+
+**决策（用户裁定）**：管理员不走投稿流程，不做「我的作品」页；作品就在后台「歌曲管理」里按「歌词版本贡献者是我」筛选。普通用户不受影响（其补充版本有 submissions 记录）。
+
+**改动**：
+- `sql/60-admin-songs-lyric-contributor-filter.sql`：`admin_search_songs` / `admin_search_songs_count` 增加可选参数 `p_lyric_contributor`（传了只返回「存在该贡献者歌词版本」的歌，`EXISTS` 子查询、返回列不变）；同时把 `p_q` 空值语义从「返回 0 行」放宽为「不做关键词过滤」，让无关键词分页也能复用同一 RPC。脚本先 `DROP` 旧单参签名（否则 PostgREST 重载歧义 PGRST203），幂等可重跑。
+- `db/schema.sql` 基线、`db/grants.sql`（REVOKE/GRANT 签名改为双参）。
+- [SongsView.vue](file:///d:/X2/lrcshare-v3/src/views/admin/SongsView.vue)：工具条加开关「只看含我的歌词版本」，`loadSongs` 统一走 `admin_search_songs`（不再分「有关键词走 RPC / 无关键词走表分页」两路），开关切换重置到第 1 页。
+- [AccountLayout.vue](file:///d:/X2/lrcshare-v3/src/layouts/AccountLayout.vue)：`isOwner` 时不渲染「我的投稿」（普通用户保持）。
+
+**验证**：
+- `npm run type-check` 通过。
+- 生产库只读等价查询（不改结构、不建函数）：空关键词=796 首；`ct_owner` 作品=404 首；关键词「超社会」=1 首；**关键词「超社会」+ `ct_owner` = `s_gai_002`**（正是之前查不到的那首）；关键词「超社会」+ 投稿用户 = 同一首（两个贡献者都能命中）；无匹配关键词=0；不存在的贡献者=0。
+- 影响面核对：`admin_search_songs` 全仓库仅 `SongsView.vue` 一处调用（`adminApi.rpcPage`），`admin-data.mjs` 的 `RPCS` 白名单按函数名登记、签名变更无需改。
+
+**未覆盖 / 风险**：① 未在生产库执行 `sql/60`（红线不碰生产），因此 RPC 新签名、授权、PostgREST 调用未做在线验证；部署时须带 `ON_ERROR_STOP=1` 执行，并确认旧单参函数已 DROP。② 后台页面未在浏览器实跑（站长口令不猜），仅类型检查 + 逻辑核对。③ `schema-graph.json` / `schema-history.json` 未重生成（需连库跑生成脚本，部署后执行）。
+
+
+

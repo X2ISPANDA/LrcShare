@@ -3,6 +3,9 @@
     <!-- 工具条 -->
     <div class="bg-white rounded-xl border border-gray-100 shadow-sm flex flex-wrap items-center gap-3 px-5 py-3">
       <el-input v-model="keyword" placeholder="搜索歌曲名 / 歌手 / 专辑" clearable class="w-full sm:!w-64" :prefix-icon="Search" />
+      <!-- 站长自查：列表里哪些歌的歌词版本里有我（按 lyric_versions.contributor_id 判定，不看歌曲创建者）。
+           历史直入版本没有投稿记录，账号页「我的投稿」按 songs.contributor_id 兜底，看不到这类歌 -->
+      <el-switch v-model="onlyMine" active-text="只看含我的歌词版本" />
       <div class="flex-1"></div>
       <el-button type="primary" @click="openNew" style="--el-button-bg-color: #ec4899; --el-button-border-color: #ec4899; --el-button-hover-bg-color: #db2777; --el-button-hover-border-color: #db2777">+ 新增歌曲</el-button>
     </div>
@@ -109,6 +112,7 @@ import { Search } from '@element-plus/icons-vue'
 import { recomputeArtistTypes } from '@/lib/artistTypes'
 import { adminApi } from '@/lib/adminApi'
 import { api } from '@/lib/api'
+import { useUserAuth } from '@/composables/useUserAuth'
 import AdminTable from '@/components/admin/AdminTable.vue'
 import SongFormDialog from '@/components/admin/SongFormDialog.vue'
 import VersionSortDialog from '@/components/admin/VersionSortDialog.vue'
@@ -125,6 +129,10 @@ const loading = ref(false)
 const keyword = ref('')
 /** 防抖后实际生效的搜索词（输完停顿 300ms 才发请求） */
 const searchKw = ref('')
+/** 只看「歌词版本贡献者是我」的歌曲（站长查自己直入版本的作品；口径 = lyric_versions.contributor_id） */
+const onlyMine = ref(false)
+const { user } = useUserAuth()
+const myAccountId = computed(() => String((user.value as any)?.id || ''))
 const page = ref(1)
 const pageSize = ref(10)
 const total = ref(0)
@@ -167,7 +175,8 @@ async function loadDicts() {
   contributors.value = c
 }
 
-/** 歌曲页：无关键词走表分页，有关键词走库端 admin_search_songs（歌名/歌手/专辑全字段）。
+/** 歌曲页统一走库端 admin_search_songs（歌名/歌手/专辑全字段 + 可选「只看含我的歌词版本」）。
+ *  该 RPC 空关键词 = 不做关键词过滤，所以无关键词分页也走同一路，筛选开关在任何关键词状态下都生效。
  *  manageLoading=false 时由调用方（reloadAll 并行流程）统一管遮罩，避免并行中提前撤遮罩露出 UUID */
 async function loadSongs(opts: { manageLoading?: boolean } = {}) {
   const manageLoading = opts.manageLoading !== false
@@ -175,9 +184,11 @@ async function loadSongs(opts: { manageLoading?: boolean } = {}) {
   try {
     const kw = searchKw.value.trim()
     const pageOpts = { page: page.value, pageSize: pageSize.value, order: sortField.value, ascending: sortAsc.value }
-    const res = kw
-      ? await adminApi.rpcPage('admin_search_songs', { p_q: kw }, pageOpts)
-      : await adminApi.getPage('songs', pageOpts)
+    const res = await adminApi.rpcPage('admin_search_songs', {
+      p_q: kw,
+      // 开关关闭或拿不到账号 id 时传 null = 不按歌词贡献者过滤
+      p_lyric_contributor: onlyMine.value && myAccountId.value ? myAccountId.value : null,
+    }, pageOpts)
     total.value = res.total
     const rows = res.data as any[]
     const ids = rows.map(r => r.id)
@@ -252,7 +263,10 @@ watch(keyword, v => {
 watch(pageSize, () => {
   page.value = 1
 })
-watch([page, pageSize, searchKw, sortField, sortAsc], () => {
+watch(onlyMine, () => {
+  page.value = 1
+})
+watch([page, pageSize, searchKw, sortField, sortAsc, onlyMine], () => {
   loadSongs()
 })
 

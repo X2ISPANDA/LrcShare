@@ -18,6 +18,11 @@
 | `lyric_translation_lang` | 否 | string | 译文/音译语言代码，逗号分隔多个，`all` = 全部；支持 BCP47 层级匹配 |
 | `lyric_format` | 否 | string | 输出格式：`line` / `enhanced` / `verbatim` / `ttml` |
 | `lyric_lines` | 否 | boolean | `=1` 返回结构化行 |
+| `lyric_version_id` | 否 | string | 圈定单个歌词版本（取自 `lyric_versions[].id`）。不传则用该歌的默认版本（`is_primary` 优先）。传了只从该版本容器取内容，**不跨版本拼行**；id 不存在返回 `404 lyric version not found` |
+
+::: tip 一个歌可能有多个歌词版本
+同一首歌可以由不同投稿人各提交一份完整歌词（如两条 `lrc`，署名不同）。不带 `lyric_version_id` 时按默认版本（`is_primary` → 格式 `ttml`/`enhanced`/`lrc` → 创建时间）返回一份，**不会把多个版本的行合并**——不同版本断句、行数、时间戳互不相同，混排会错位。需要逐版本产出（例如客户端把多版本各列一条）时，用 `lyric_versions[].id` 逐个指定。
+:::
 
 ### 请求
 
@@ -30,6 +35,9 @@ curl -H "X-API-Key: $LS_API_KEY" -H "X-LrcShare-Session: $LS_SESSION" "https://a
 
 # 结构化行
 curl -H "X-API-Key: $LS_API_KEY" -H "X-LrcShare-Session: $LS_SESSION" "https://api.lrcshare.com/v1/lyric/s_masiwei_002?lyric_lines=1"
+
+# 指定歌词版本（多版本歌逐版取词；格式仍由 lyric_format 决定）
+curl -H "X-API-Key: $LS_API_KEY" -H "X-LrcShare-Session: $LS_SESSION" "https://api.lrcshare.com/v1/lyric/s_masiwei_002?lyric_format=line&lyric_version_id=lv_e6ed3a87d58e"
 ```
 
 ### 响应（不带参数）
@@ -132,7 +140,7 @@ curl -H "X-API-Key: $LS_API_KEY" -H "X-LrcShare-Session: $LS_SESSION" "https://a
 ```
 
 - 对 TTML 源，`lyric_lines` 顶层还可能按需携带扩展投影（无数据则省略，旧消费方无感知）：`timing`（根 `itunes:timing` 词级标志）、`language`（原文语言码 BCP47）、`agents`（演唱者列表）、`metadata`（head 元数据元素树）、`body_dur`（`<body dur>` 参考总时长，AMLL 规范中可选且不影响时长计算；TTML 时间字符串原文透传，如 `04:24.660`，不做格式转换）
-- `source` / `comment` 为该版本歌词的**实际来源与署名**：多个歌词版本跨容器合并时按占坑容器计（高质量容器优先）。写入音乐文件的署名应取实际采用版本的 `comment`（多来源去重并列），**不要用歌曲顶层 `comment`**——它只代表默认版本，词级歌词可能来自其他版本（如 LunaBeat TTML）
+- `source` / `comment` 为该版本歌词的**实际来源与署名**（内容来自哪个 `lyric_versions` 条目就署哪个）。写入音乐文件的署名应取实际采用版本的 `comment`（同容器内原文/译文来自不同贡献者时去重并列），**不要用歌曲顶层 `comment`**——它只代表默认版本，词级歌词可能来自其他版本（如 LunaBeat TTML）
 
 ## 歌词格式 {#lyric-formats}
 
@@ -164,7 +172,7 @@ curl -H "X-API-Key: $LS_API_KEY" -H "X-LrcShare-Session: $LS_SESSION" "https://a
 
 - **降级**：无词级时间的数据请求 `enhanced` / `verbatim` 时输出与 `line` 同形；请求 `ttml` 返回 `null`（逐行数据无资格升级）
 - **署名行**：`line` / `enhanced` / `verbatim` 末尾带超界时间 LRC 行 `[419:19.999]本歌词来自于:...`；`ttml` 末尾带超界时间 `<p begin="06:59:19.999">署名</p>`——播放器均不渲染，歌词工具按普通时间轴行/字幕行解析收录
-- 歌词内容跨版本合并时（如原文来自 TTML 版本、译文来自另一版本），署名按实际来源版本去重并列（LRC 多行、TTML 多个超界 `<p>`）
+- 同一容器内原文/译文/音译来自不同贡献者时，署名按实际来源版本去重并列（LRC 多行、TTML 多个超界 `<p>`）；不同歌词版本之间不混排（见上方 `lyric_version_id`）
 - 合成 TTML 可被 AMLL / Apple 生态标准库直接解析出原文、译文（`<translations>`）与音译（`<transliterations>`，语言为 BCP47 拉丁化标签）
 
 ## 语言代码 {#lang-codes}

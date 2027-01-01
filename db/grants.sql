@@ -119,8 +119,8 @@ GRANT SELECT, UPDATE, USAGE ON SEQUENCE public.song_lyric_doubts_id_seq TO anon;
 GRANT SELECT, UPDATE, USAGE ON SEQUENCE public.song_lyric_doubts_id_seq TO authenticated;
 GRANT SELECT, UPDATE, USAGE ON SEQUENCE public.song_lyric_doubts_id_seq TO service_role;
 -- ===== FUNCTIONS_WITH_EXPLICIT_ACL_REVOKE_PUBLIC =====
-REVOKE ALL ON FUNCTION public.admin_search_songs(p_q text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.admin_search_songs_count(p_q text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.admin_search_songs(p_q text, p_lyric_contributor text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.admin_search_songs_count(p_q text, p_lyric_contributor text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.api_usage_daily(p_start date, p_end date, p_key_hash text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.api_usage_detail(p_day date, p_key_hash text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.audit_contributor_orphans() FROM PUBLIC;
@@ -206,10 +206,10 @@ REVOKE ALL ON FUNCTION public.word_similarity_dist_commutator_op(text, text) FRO
 REVOKE ALL ON FUNCTION public.word_similarity_dist_op(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.word_similarity_op(text, text) FROM PUBLIC;
 -- ===== FUNCTIONS_GRANTS =====
-GRANT EXECUTE ON FUNCTION public.admin_search_songs(p_q text) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.admin_search_songs(p_q text) TO service_role;
-GRANT EXECUTE ON FUNCTION public.admin_search_songs_count(p_q text) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.admin_search_songs_count(p_q text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.admin_search_songs(p_q text, p_lyric_contributor text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_search_songs(p_q text, p_lyric_contributor text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.admin_search_songs_count(p_q text, p_lyric_contributor text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_search_songs_count(p_q text, p_lyric_contributor text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.api_usage_daily(p_start date, p_end date, p_key_hash text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.api_usage_detail(p_day date, p_key_hash text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.audit_contributor_orphans() TO authenticated;

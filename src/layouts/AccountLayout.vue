@@ -227,13 +227,17 @@ const resending = ref(false)
 /** 移动端菜单抽屉开关（GitHub 式：菜单收进一个按钮，不再常驻正文上方） */
 const drawerOpen = ref(false)
 
-/** 用户中心只保留账号自身的 3 项：投稿是独立页面（/submit），不再挂在侧栏里。
-    公开资料与账号安全是两个独立路由（不再共用一页靠 #security 锚点跳转）。 */
-const accountTabs = [
-  { label: '我的投稿', to: '/account/submissions', active: ['my-submissions'], icon: Document },
-  { label: '公开资料', to: '/account/profile', active: ['account-profile'], icon: User },
-  { label: '账号安全', to: '/account/security', active: ['account-security'], icon: Lock },
-]
+/** 用户中心只保留账号自身的项：投稿是独立页面（/submit），不再挂在侧栏里。
+    公开资料与账号安全是两个独立路由（不再共用一页靠 #security 锚点跳转）。
+    站长（isOwner）不渲染「我的投稿」：管理员不走投稿流程，其歌词版本可能直接入库（无 submissions 记录），
+    按投稿 / 歌曲创建者都查不到；作品统一在后台「歌曲管理」用「只看含我的歌词版本」筛选。 */
+const accountTabs = computed(() => {
+  const tabs: { label: string; to: string; active: string[]; icon: typeof Document }[] = []
+  if (!isOwner.value) tabs.push({ label: '我的投稿', to: '/account/submissions', active: ['my-submissions'], icon: Document })
+  tabs.push({ label: '公开资料', to: '/account/profile', active: ['account-profile'], icon: User })
+  tabs.push({ label: '账号安全', to: '/account/security', active: ['account-security'], icon: Lock })
+  return tabs
+})
 /** 投稿入口与账号项同级：直接从侧栏进投稿页，不再靠顶栏下拉或页面里的「继续投稿」按钮。
  *  站长（isOwner）不渲染这两项——管理员不走投稿这条路，且 /account 与 /admin 是同一套外壳。 */
 const submitEntries = [
@@ -249,7 +253,7 @@ const adminPageLabel = computed(() => {
 })
 // 页面标题取当前菜单项文案（外壳只负责标题，不再重复写说明文字）
 const currentTabLabel = computed(
-  () => [...accountTabs, ...submitEntries].find(tab => isTabActive(tab))?.label || '用户中心',
+  () => [...accountTabs.value, ...submitEntries].find(tab => isTabActive(tab))?.label || '用户中心',
 )
 const pageTitle = computed(() => (isAdminPage.value ? adminPageLabel.value || '管理后台' : currentTabLabel.value))
 
@@ -271,7 +275,7 @@ watch(
 /** 移动端菜单按钮上显示的当前页名（按钮本身就是「我现在在哪」，不用展开也看得见） */
 const currentPageLabel = computed(() => {
   if (isAdminPage.value) return adminPageLabel.value || '管理后台'
-  return accountTabs.find(tab => isTabActive(tab))?.label || '用户中心'
+  return accountTabs.value.find(tab => isTabActive(tab))?.label || '用户中心'
 })
 
 // 页面切换后收起抽屉（抽屉内点任何一项都会走到这里）

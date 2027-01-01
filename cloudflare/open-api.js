@@ -764,8 +764,8 @@ function apiIndex() {
       search: '/v1/search?keyword=|title=&artist=&type=song|album|artist|lyric (artist 可重复传值=多艺人数组，见文档)',
       catalog: '/v1/catalog',
       songs: '/v1/songs?limit=&offset=',
-      song: '/v1/song/:id',
-      lyric: '/v1/lyric/:id',
+      song: '/v1/song/:id?lyric_format=line|enhanced|verbatim|ttml&lyric_lang=&lyric_translation_lang=&lyric_lines=1&lyric_version_id=',
+      lyric: '/v1/lyric/:id?lyric_format=&lyric_lang=&lyric_translation_lang=&lyric_lines=1&lyric_version_id=',
       albums: '/v1/albums?limit=&offset=',
       album: '/v1/album/:id',
       artists: '/v1/artists?limit=&offset=',
@@ -1149,7 +1149,33 @@ function selectVersions(versions, lyricLang, translationLangs) {
   return selected
 }
 
-/** 补齐公共行：非 original 版本补齐 original 中该版本没有对应 time_ms 的行（Hello/NONONO 等公共行，翻译版本也完整） */
+/**
+ * 补齐公共行：非 original 版本补齐 original 中该版本没有对应 time_ms 的行。
+ *
+ * 为什么必须补「原文文本」占位，而不是留空或直接跳过：
+ * 双语 LRC 的通行格式是「同一时间戳固定 N 行一组」，组内第 1 行原文、第 2 行译文、
+ * 第 3 行音译……播放器按「同一时间戳里的第几行」判定这行是原文还是译文，不靠行数偏移猜。
+ * 例（两行一组）：
+ *   [00:10.00]我爱你
+ *   [00:10.00]I love you
+ *   [00:12.00]Mama 我爱你
+ *   [00:12.00]Mama I love you
+ * 但某行原文本身就是目标语言时（原文 "I love you" 无需翻译），译文轨天然缺这个时间戳，
+ * 该时间戳只剩 1 行 → 播放器会把后一句的译文顶上来当这一组的译文，整首错位。
+ * 正确做法与人工做双语 LRC 一致：照抄原文占住组内第 2 行位置。
+ *
+ * 多行组同理（三行一组：原文 / 译文 / 音译）。例如：
+ *   [00:10.00]爱你恨你问君知否
+ *   [00:10.00]あなたを愛し あなたを恨む 君は知るや否や
+ *   [00:10.00]……罗马音……
+ * 中间这行即使「原文就是日文、不需要翻译」也必须照抄一遍：
+ * 缺了它，音译会被播放器当成译文读。
+ * 所以补进来的行语义上等于「这行没有翻译」，结构上必须占位——不是把原文当译文塞进去。
+ *
+ * 成立前提：original 与译文必须来自同一个歌词版本容器（同一份断句、同一套时间戳）。
+ * 选源已统一为 pickLyricContainer（单容器，2027-01 起不再跨容器合并），versions 恒为同源产物，
+ * 补行只会用「同一份歌词」的原文占位，不会把别的投稿版本的行混进来。
+ */
 function fillCommonRows(versions) {
   const original = versions.find(v => v.kind === 'original')
   if (!original) return versions
@@ -1167,37 +1193,44 @@ function fillCommonRows(versions) {
 }
 
 /**
- * 跨版本容器合并行（词级目标用：lyric_lines 结构化 / ttml / enhanced / verbatim）。
- * 容器质量序：原生 TTML 拆行（词级）> enhanced 行表（词级）> lrc 行表（行级）。
- * 同一 (lang,kind) 高质量容器先占坑，低质量容器只补它独有的译文/罗马音（只补不覆盖，
- * 两套时间轴绝不混排）——避免「用户逐行 LRC（is_primary）+ Hub 词级 TTML 并存」时
- * 词级数据被跳过、行级 LRC 冒充词级（假 TTML）。
- * 元数据行（time_ms==null 的 [ti:]/[ar:] 等）歌级收集后挂到首个 original 版本，
- * 合成 LRC/TTML 时由 dedupeMeta 去重，信息不丢。
+ * 单容器选源（词级与行级共用）：取「一个歌词版本容器」，只返回该容器内的轨道。
+ *
+ * 为什么不做跨容器合并（2027-01 起取消）：
+ * 同一首歌的多个 lyric_versions 是不同投稿人各自独立提交的**整份歌词**，断句、行数、时间戳
+ * 互不相同。跨容器拼接（A 版原文 + B 版独有的译文/音译轨）在两版行数不一致时会错位：
+ * fillCommonRows 只能用 A 的原文去补 B 译文的缺口，等于把两份不同的歌词硬凑成一轨。
+ * 因此规则是「一个版本一份内容，谁也不串谁」；同一容器内的多语言轨道（原文/译文/音译）
+ * 天然同源、断句一致，全部保留。
+ *
+ * @param {boolean} preferWord 请求的是词级目标（lyric_lines 结构化 / ttml / enhanced / verbatim）。
+ *   true 时先在有词级数据（行内含 <偏移ms> 词标签）的容器里挑，避免「主版本是行级 LRC」把
+ *   词级 TTML 挡掉、导致词级请求拿不到逐字数据；一个都没有时退回普通容器，交给调用方的
+ *   hasWord 资格门控返回 null（行级数据绝不许升级冒充 TTML）。
+ *
+ * 选容器顺序沿用 sortLyricVersions 的既定序（is_primary → 格式 ttml/enhanced/lrc → 创建时间），
+ * 即投稿人标注的主版本优先。
  */
-function mergeVersionsForWord(versionMetas, linesByVersion) {
-  const rank = f => (f === 'ttml' ? 0 : f === 'enhanced' ? 1 : 2)
-  const ordered = (versionMetas || [])
-    .filter(m => (linesByVersion.get(m.id) || []).length > 0)
-    .slice()
-    .sort((a, b) => rank(a.format) - rank(b.format))
+function pickLyricContainer(versionMetas, linesByVersion, preferWord) {
+  const tracksOf = id => linesByVersion.get(id) || []
+  const hasTimedRows = id => tracksOf(id).some(v => (v.rows || []).some(r => r.time_ms != null))
+  const hasWordRows = id => tracksOf(id).some(v => (v.rows || [])
+    .some(r => r.time_ms != null && /<\d{1,6}(?::\d{1,6})?>/.test(String(r.text))))
 
-  const map = new Map()
+  const picked = (preferWord ? (versionMetas || []).find(m => hasWordRows(m.id)) : null)
+    || (versionMetas || []).find(m => hasTimedRows(m.id))
+  if (!picked) return []
+
+  const versions = []
   const metaRows = []
-  for (const meta of ordered) {
-    for (const v of linesByVersion.get(meta.id) || []) {
-      const key = `${v.lang}|${v.kind}`
-      if (!map.has(key)) {
-        // source_vid = 占坑容器版本 id（高质量先占坑）：合成署名 / lyric_lines 输出来源据此取值，
-        // 保证「歌词内容来自哪个版本，署名就署哪个版本」（只补不覆盖，低质量容器不改变占坑归属）
-        map.set(key, { lang: v.lang, kind: v.kind, rows: (v.rows || []).filter(r => r.time_ms != null), source_vid: meta.id })
-      }
-      for (const r of v.rows || []) {
-        if (r.time_ms == null) metaRows.push(r)
-      }
+  for (const v of tracksOf(picked.id)) {
+    const rows = (v.rows || []).filter(r => r.time_ms != null)
+    // source_vid = 唯一来源容器版本 id：合成署名 / lyric_lines 输出来源据此取值，
+    // 保证「歌词内容来自哪个版本，署名就署哪个版本」
+    if (rows.length > 0) versions.push({ lang: v.lang, kind: v.kind, rows, source_vid: picked.id })
+    for (const r of v.rows || []) {
+      if (r.time_ms == null) metaRows.push(r)
     }
   }
-  const versions = [...map.values()]
   // 主语言 original（歌词行数最多）排最前：Lyrico 插件端取第一个 original 作为逐字原文，
   // 多语言 TTML（如中英双原文）时必须保证主语言胜出
   const origCount = new Map()
@@ -1212,7 +1245,8 @@ function mergeVersionsForWord(versionMetas, linesByVersion) {
       return (bPri ? 1 : 0) - (aPri ? 1 : 0)
     })
   }
-  // 元数据行挂到主 original（合成 LRC/TTML 时 dedupeMeta 去重，结构化输出原样带出，信息不丢）
+  // 元数据行挂到主 original（合成 LRC/TTML 时 dedupeMeta 去重，结构化输出原样带出，信息不丢）；
+  // 只取选中容器自己的 meta 行，避免把别的版本的 [ti:]/[ar:] 带进来
   if (metaRows.length && versions.length) {
     const target = versions.find(v => v.kind === 'original') || versions[0]
     target.rows = [...target.rows, ...metaRows]
@@ -1417,8 +1451,8 @@ function composeTtml(versions, credits) {
   return `<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word" xml:lang="${rootLang}">${meta}<body><div>${ps.join('')}${creditPs}</div></body></tt>`
 }
 
-/** 选中版本 → 去重署名列表（按各版本占坑容器 source_vid 取版本署名）。
- *  跨容器合并时原文/译文可能来自不同歌词版本（如原文 LunaBeat TTML、译文用户投稿），署名并列；
+/** 选中版本 → 去重署名列表（按各版本来源容器 source_vid 取版本署名）。
+ *  同一容器内的原文/译文可能来自不同贡献者（如 TTML 原文 + 用户投稿译文），署名并列；
  *  全部取不到时兜底 fallback（默认版本署名），保证署名永不空 */
 function creditsOfVersions(versions, versionCredits, fallback) {
   const seen = new Set()
@@ -1743,7 +1777,10 @@ function parseTtmlHeadWorker(xml, cache) {
 }
 
 /** 计算歌词字段（lyric_versions/lrc/lyric_lines/lyrics），供 handleSong 与 handleLyric 复用。
- *  输入已查好的 versionMetas 与 contributorNames，避免重复查询。 */
+ *  输入已查好的 versionMetas 与 contributorNames，避免重复查询。
+ *  支持 ?lyric_version_id=<lyric_versions.id> 圈定单个版本：只从该版本容器取内容，格式转换
+ *  （line/enhanced/verbatim/ttml）仍由本函数原有的合成路径完成，不做任何跨版本拼接。
+ *  调用方（插件把多版本拆成多条搜索结果时）据此拿到「指定版本 + 指定格式」的词。 */
 async function buildLyricFields(env, id, url, versionMetas, contributorNames) {
   const q = url ? url.searchParams : new URLSearchParams()
   const lyricLang = (q.get('lyric_lang') || '').trim()
@@ -1752,6 +1789,10 @@ async function buildLyricFields(env, id, url, versionMetas, contributorNames) {
   const lyricFormatRaw = q.get('lyric_format')
   const lyricFormat = lyricFormatRaw || 'line'
   const wantLines = q.get('lyric_lines') === '1'
+  // 圈定歌词版本：只保留该版本容器（其余版本的轨道、meta 行一律不参与），
+  // 效果等同「这首歌只有这一个版本」；不传则维持原有选源逻辑
+  const versionId = (q.get('lyric_version_id') || '').trim()
+  const scopedMetas = versionId ? versionMetas.filter(v => v.id === versionId) : versionMetas
   // 显式指定格式 = 只要歌词，不带 lyric_versions
   const explicitFormat = lyricFormatRaw != null
   // 需要合成歌词文本（lrc/lyrics）
@@ -1765,7 +1806,7 @@ async function buildLyricFields(env, id, url, versionMetas, contributorNames) {
     const lineRows = await getLyricVersions(env, id)
     for (const [vid, vs] of groupLinesByVersion(lineRows || [])) linesByVersion.set(vid, vs)
     // TTML 版本拆行：参与 lang/kind 切片与格式合成（原 agent/样式仍在 ttml_text 保留）
-    for (const v of versionMetas) {
+    for (const v of scopedMetas) {
       if (v.format === 'ttml' && v.ttml_text) {
         const vs = parseTtmlVersionsWorker(v.ttml_text, ttmlCache)
         if (vs.length) linesByVersion.set(v.id, vs)
@@ -1774,11 +1815,12 @@ async function buildLyricFields(env, id, url, versionMetas, contributorNames) {
   }
 
   const versionCredits = new Map()
-  for (const v of versionMetas) {
+  for (const v of scopedMetas) {
     versionCredits.set(v.id, versionCreditOf(v, contributorNames))
   }
-  const defaultComment = versionMetas.length > 0 ? (versionCredits.get(versionMetas[0].id) || null) : null
-  const metaById = new Map((versionMetas || []).map(m => [m.id, m]))
+  // 顶层 comment / 默认署名跟随圈定后的版本（指定 lyric_version_id 时即该版本署名）
+  const defaultComment = scopedMetas.length > 0 ? (versionCredits.get(scopedMetas[0].id) || null) : null
+  const metaById = new Map((scopedMetas || []).map(m => [m.id, m]))
 
   const fields = {}
 
@@ -1788,7 +1830,7 @@ async function buildLyricFields(env, id, url, versionMetas, contributorNames) {
     fields.lyricVersions = []
 
     // 数据库版本：lrc/enhanced 给合并 LRC 文本，ttml 给原文
-    for (const v of versionMetas) {
+    for (const v of scopedMetas) {
       const credit = versionCredits.get(v.id)
       const out = {
         id: v.id,
@@ -1811,7 +1853,7 @@ async function buildLyricFields(env, id, url, versionMetas, contributorNames) {
     }
 
     // 从 ttml 动态降级 enhanced / verbatim（不落库，仅导出视图）
-    for (const v of versionMetas) {
+    for (const v of scopedMetas) {
       if (v.format !== 'ttml' || !v.ttml_text) continue
       const ttmlVersions = parseTtmlVersionsWorker(v.ttml_text, ttmlCache)
       const original = ttmlVersions.filter(x => x.kind === 'original')
@@ -1836,18 +1878,18 @@ async function buildLyricFields(env, id, url, versionMetas, contributorNames) {
 
   // 合成歌词：指定格式 / 语言切片 / 结构化行
   if (needCompose || wantLines) {
-    // 选源分流：
-    // - 词级目标（插件 lyric_lines 结构化 / ttml / enhanced / verbatim）：跨容器质量合并
-    //   （原生 TTML 拆行 > enhanced 行表 > 行级 LRC，同 lang|kind 高质量占坑、只补独有译文/罗马音），
-    //   保证词级格式拿到真词级数据，行级绝不许升级冒充；
-    // - 行级目标（line / 默认 LRC）：维持既有行为，优先用户投稿 lrc/enhanced 容器；纯 ttml 歌回退 ttml 拆行
+    // 选源：两条路径都只取「一个歌词容器」，绝不跨容器拼行。
+    // - 词级目标（lyric_lines 结构化 / ttml / enhanced / verbatim）：pickLyricContainer(preferWord=true)，
+    //   先在有词级数据（行内 <偏移ms> 词标签）的容器里挑，避免主版本是行级 LRC 时把词级 TTML 挡掉；
+    //   容器内多语言轨道（原文/译文/音译）同源保留。资格门控仍生效：逐行数据不许升级冒充 TTML。
+    // - 行级目标（line / 默认 LRC）：维持既有行为，优先用户投稿 lrc/enhanced 容器；纯 ttml 歌回退 ttml 拆行。
     const WORD_FORMATS = new Set(['ttml', 'enhanced', 'verbatim'])
     const useWordSource = wantLines || WORD_FORMATS.has(lyricFormat)
     let versions
     if (useWordSource) {
-      versions = mergeVersionsForWord(versionMetas, linesByVersion)
+      versions = pickLyricContainer(scopedMetas, linesByVersion, true)
     } else {
-      const defaultLinesMeta = versionMetas.find(v => v.format !== 'ttml') || versionMetas[0]
+      const defaultLinesMeta = scopedMetas.find(v => v.format !== 'ttml') || scopedMetas[0]
       const defaultLinesVid = defaultLinesMeta ? defaultLinesMeta.id : null
       // 行级选源 = 单一容器：版本统一标记来源，合成署名时据此取该容器署名
       versions = defaultLinesVid ? (linesByVersion.get(defaultLinesVid) || []).map(v => ({ ...v, source_vid: defaultLinesVid })) : []
@@ -1857,7 +1899,8 @@ async function buildLyricFields(env, id, url, versionMetas, contributorNames) {
       const effLyricLang = lyricLang || primaryLang || ''
       const selected = selectVersions(versions, effLyricLang, translationLangs)
 
-      // lyric_lines 结构化行（指定了 lang 参数则只返回选中，否则返回全部版本；非 original 版本补齐公共行）
+      // lyric_lines 结构化行（指定了 lang 参数则只返回选中，否则返回全部版本；非 original 版本补齐公共行）。
+      // versions 恒为单一容器产物，原文与译文/音译同源、断句一致，fillCommonRows 补行严格安全（规则见该函数注释）。
       if (wantLines) {
         const filled = fillCommonRows(versions)
         const outVersions = (lyricLang || translationLangs.length ? selectVersions(filled, effLyricLang, translationLangs) : filled)
@@ -1868,17 +1911,17 @@ async function buildLyricFields(env, id, url, versionMetas, contributorNames) {
             ttml_lang: lrcLangToTtml(v.lang),
             kind: v.kind,
             rows: v.rows,
-            // 版本级来源与署名：跨容器合并时按占坑容器计（内容来自哪个 lyric_versions 就署哪个），
-            // 调用方（如 Lyrico 插件）据此让 comment 跟随实际写入的歌词来源，而非顶层默认版本署名
+            // 版本级来源与署名：内容来自哪个 lyric_versions 就署哪个（选源恒为单容器，
+            // source_vid 即该容器 id）；调用方（如 Lyrico 插件）据此让 comment 跟随实际写入的歌词来源
             source: (v.source_vid && metaById.has(v.source_vid)) ? metaById.get(v.source_vid).source : null,
             comment: (v.source_vid && versionCredits.get(v.source_vid)) || null,
           }))
         const lyricLinesOut = { primary_lang: primaryLang, versions: outVersions }
         // TTML 源 head 扩展（演唱者 agents / 创作者与自定义元数据 metadata / 词级 timing 标志）挂顶层：
         // 行级扩展已在 rows（agent/song_part/attrs/div 时间窗，拆行时提取），此处补文档级；
-        // 取第一个 TTML 容器（与 mergeVersionsForWord 的 ttml 最优先占坑序一致），
+        // 取第一个 TTML 容器（与 pickLyricContainer 的选容器序一致，保证 head 与正文同源），
         // 仅存在时携带——无扩展或解析失败时输出结构与原先一致
-        const ttmlSource = versionMetas.find(v => v.format === 'ttml' && v.ttml_text)
+        const ttmlSource = scopedMetas.find(v => v.format === 'ttml' && v.ttml_text)
         if (ttmlSource) {
           const head = parseTtmlHeadWorker(ttmlSource.ttml_text, ttmlCache)
           if (head && (head.agents || head.metadata || head.timing || head.language || head.body_dur)) Object.assign(lyricLinesOut, head)
@@ -1888,8 +1931,8 @@ async function buildLyricFields(env, id, url, versionMetas, contributorNames) {
 
       // 合成 lrc + lyrics 数组（显式指定格式或语言切片）
       if (needCompose) {
-        // 署名跟随实际内容来源：跨容器合并时各版本按占坑容器取署名、去重并列
-        // （如原文来自 LunaBeat TTML、译文来自用户投稿 → 两方同署）；取不到兜底默认版本署名
+        // 署名跟随实际内容来源：选中版本按各自容器取署名、去重并列
+        // （同容器内原文与译文可能来自不同贡献者，如 TTML 原文 + 用户投稿译文）；取不到兜底默认版本署名
         const mergedCredits = creditsOfVersions(selected, versionCredits, defaultComment)
         if (selected.length === 0) {
           // 匹配不到任何版本 → 空 lrc（显式圈定语义，不 fallback 原始 lrc_text）
@@ -1904,7 +1947,7 @@ async function buildLyricFields(env, id, url, versionMetas, contributorNames) {
             fields.lrc = `${composed}\n${mergedCredits.map(c => `[419:19.999]${c}`).join('\n')}`
           }
         }
-        // lyrics 数组：每个选中版本一份独立完整文本（补齐公共行），各版本挂自己占坑容器的署名；
+        // lyrics 数组：每个选中版本一份独立完整文本（补齐公共行），各版本挂自己容器的署名；
         // ttml 逐版本资格门控：该版本歌词行无词标签（纯行级数据）→ lrc:null，行级绝不许升级成假 TTML
         if (selected.length > 0) {
           const filled = fillCommonRows(selected)
@@ -1946,6 +1989,11 @@ async function handleSong(env, id, url) {
 
   // 歌词版本元数据（RLS 只放行 published）：顶层摘要 + 默认版本署名
   const versionMetas = sortLyricVersions(await getSongLyricVersionMetas(env, id))
+  // 圈定版本不存在 → 明确 404，不要静默返回空歌词（调用方据此判断参数是否有效）
+  const wantVersionId = (url.searchParams.get('lyric_version_id') || '').trim()
+  if (wantVersionId && !versionMetas.some(v => v.id === wantVersionId)) {
+    return jsonError(404, 'lyric version not found: ' + wantVersionId)
+  }
   const contributorIds = [...new Set([
     row.contributor_id,
     ...versionMetas.map(v => v.contributor_id).filter(Boolean),
@@ -1964,10 +2012,12 @@ async function handleSong(env, id, url) {
   }
 
   const { fields, versionCredits, ttmlCache } = await buildLyricFields(env, id, url, versionMetas, contributorNames)
+  // 指定 lyric_version_id 时，顶层 comment 与纯 ttml 兜底都必须只看该版本，否则会署上/取到别的版本
+  const scopedMetas = wantVersionId ? versionMetas.filter(v => v.id === wantVersionId) : versionMetas
 
-  // 顶层 comment（默认版本署名）
-  if (versionMetas.length > 0) {
-    base.comment = versionCredits.get(versionMetas[0].id) || base.comment
+  // 顶层 comment（默认版本署名；指定版本时即该版本署名）
+  if (scopedMetas.length > 0) {
+    base.comment = versionCredits.get(scopedMetas[0].id) || base.comment
   }
 
   // lyric_versions（不带 lyric_format 时）
@@ -1975,8 +2025,8 @@ async function handleSong(env, id, url) {
 
   // 纯 ttml 歌（无 lrc_text）：顶层 lrc 从 ttml 降级成 line LRC，
   // 保证老客户端 / Lyrico 插件能拿到歌词（否则 lrc 为 null）
-  if (!base.lrc && versionMetas.length > 0) {
-    const ttmlVer = versionMetas.find(v => v.format === 'ttml' && v.ttml_text)
+  if (!base.lrc && scopedMetas.length > 0) {
+    const ttmlVer = scopedMetas.find(v => v.format === 'ttml' && v.ttml_text)
     if (ttmlVer) {
       const ttmlVersions = parseTtmlVersionsWorker(ttmlVer.ttml_text, ttmlCache)
       const original = ttmlVersions.filter(v => v.kind === 'original')
@@ -2004,6 +2054,11 @@ async function handleLyric(env, id, url) {
   if (!row) return jsonError(404, 'lyric not found')
 
   const versionMetas = sortLyricVersions(await getSongLyricVersionMetas(env, id))
+  // 圈定版本不存在 → 明确 404（同 handleSong）
+  const wantVersionId = (url.searchParams.get('lyric_version_id') || '').trim()
+  if (wantVersionId && !versionMetas.some(v => v.id === wantVersionId)) {
+    return jsonError(404, 'lyric version not found: ' + wantVersionId)
+  }
   const contributorIds = [...new Set(versionMetas.map(v => v.contributor_id).filter(Boolean))]
   const contributorNames = contributorIds.length ? await getContributorNameMap(env, contributorIds) : new Map()
 

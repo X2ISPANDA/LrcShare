@@ -607,51 +607,64 @@ COMMENT ON COLUMN submissions.deleted_at IS '软删时间：非空 = 已进垃�
 COMMENT ON COLUMN submissions.deleted_from_status IS '删除前状态快照：恢复时据此还原 status（pending/approved/rejected/withdrawn）';
 
 -- Functions
-CREATE OR REPLACE FUNCTION public.admin_search_songs(p_q text)
+CREATE OR REPLACE FUNCTION public.admin_search_songs(p_q text, p_lyric_contributor text DEFAULT NULL::text)
  RETURNS SETOF songs
  LANGUAGE sql
  STABLE
 AS $function$
   select s.*
   from public.songs s
-  where nullif(trim(p_q), '') is not null
-    and (
-      s.title ilike '%' || p_q || '%'
-      or exists (
-        select 1 from unnest(coalesce(s.aliases, '{}'::text[])) a
-        where a ilike '%' || p_q || '%'
-      )
-      -- 歌手：演唱/词/曲/编 + 专辑艺术家（复用现成的 song_artist_ids 汇总）
-      or exists (
-        select 1
-        from public.artists ar
-        where ar.id = any(public.song_artist_ids(s.id))
-          and (
-            ar.name ilike '%' || p_q || '%'
-            or exists (
-              select 1 from unnest(coalesce(ar.aliases, '{}'::text[])) al
-              where al ilike '%' || p_q || '%'
+  where (
+      -- 空关键词 = 不做关键词过滤（后台无关键词分页也复用这条 RPC）
+      nullif(trim(p_q), '') is null
+      or (
+        s.title ilike '%' || p_q || '%'
+        or exists (
+          select 1 from unnest(coalesce(s.aliases, '{}'::text[])) a
+          where a ilike '%' || p_q || '%'
+        )
+        -- 歌手：演唱/词/曲/编 + 专辑艺术家（复用现成的 song_artist_ids 汇总）
+        or exists (
+          select 1
+          from public.artists ar
+          where ar.id = any(public.song_artist_ids(s.id))
+            and (
+              ar.name ilike '%' || p_q || '%'
+              or exists (
+                select 1 from unnest(coalesce(ar.aliases, '{}'::text[])) al
+                where al ilike '%' || p_q || '%'
+              )
             )
-          )
+        )
+        -- 专辑：所属专辑的名称（albums 表无 aliases 列，与前台专辑搜索一致）
+        or exists (
+          select 1
+          from public.albums al
+          where al.id = s.album_id
+            and al.name ilike '%' || p_q || '%'
+        )
       )
-      -- 专辑：所属专辑的名称（albums 表无 aliases 列，与前台专辑搜索一致）
+    )
+    -- 歌词版本贡献者筛选：歌曲下存在该账号提交的歌词版本（按版本归属，不看歌曲创建者）
+    and (
+      p_lyric_contributor is null
       or exists (
         select 1
-        from public.albums al
-        where al.id = s.album_id
-          and al.name ilike '%' || p_q || '%'
+        from public.lyric_versions lv
+        where lv.song_id = s.id
+          and lv.contributor_id = p_lyric_contributor
       )
     )
   order by s.created_at desc
 $function$
 ;
 
-CREATE OR REPLACE FUNCTION public.admin_search_songs_count(p_q text)
+CREATE OR REPLACE FUNCTION public.admin_search_songs_count(p_q text, p_lyric_contributor text DEFAULT NULL::text)
  RETURNS bigint
  LANGUAGE sql
  STABLE
 AS $function$
-  select count(*) from public.admin_search_songs(p_q)
+  select count(*) from public.admin_search_songs(p_q, p_lyric_contributor)
 $function$
 ;
 
