@@ -117,6 +117,7 @@
             :artists="allArtists"
             :albums="allAlbums"
             :on-submit="submitBatchOne"
+            :on-notify="notifyBatchSubmissions"
             @done="onBatchDone"
           />
 
@@ -653,17 +654,23 @@ async function submitBatchOne(songData: any, batchId: string, batchSize: number)
   })
 }
 
-/** 面板全部提交完成：切成功页（复用单曲成功提示）。
- *  批量投稿是逐首独立落库，服务端拿不到「整批结束」信号，因此在这里（循环真正结束后）只把
- *  批次 ID 交给服务端，由服务端按**实际入库条数**发一封站长通知（文案/数量/幂等都在服务端）。 */
-function onBatchDone(count: number, summary: { album: string; batchId: string }) {
+/** 批次结束信号：服务端按该批次**实际入库条数**发一封站长通知。
+ *  由 BatchSubmitPanel 在「提交中」状态下 await（成功页在它之后才出现），所以用户不会在通知发出前离开页面。
+ *  通知是旁路：失败只 console.warn，不拦投稿结果（服务端另有 mail_logs 留痕）。 */
+async function notifyBatchSubmissions(batchId: string) {
+  try {
+    const res = await api.notifyBatchSubmission(batchId)
+    if (res && res.sent === false && !res.skipped) console.warn('批次通知未发出:', res.reason)
+  } catch (err) {
+    console.warn('批次通知请求失败（不影响投稿）:', err)
+  }
+}
+
+/** 面板全部提交完成（通知已发出）：切成功页（复用单曲成功提示）。 */
+function onBatchDone(count: number, _summary: { album: string; batchId: string }) {
   submitted.value = true
   ElMessage.success(`批量投稿完成，共 ${count} 首已进入审核队列`)
   window.scrollTo({ top: 0, behavior: 'smooth' })
-  // 通知是旁路：失败只记 console，不改投稿结果（服务端另有 mail_logs 留痕）
-  void api.notifyBatchSubmission(summary.batchId)
-    .then(res => { if (res && res.sent === false && !res.skipped) console.warn('批次通知未发出:', res.reason) })
-    .catch(err => console.warn('批次通知请求失败（不影响投稿）:', err))
 }
 </script>
 

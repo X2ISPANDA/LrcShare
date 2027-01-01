@@ -184,8 +184,9 @@
         :disabled="submitting"
         class="px-8 py-3 bg-pink-500 text-white font-medium rounded-xl hover:bg-pink-600 transition disabled:opacity-50 disabled:cursor-not-allowed"
         @click="submitAll"
-      >{{ submitting ? `提交中 ${progress.done}/${rows.length}...` : `提交审核（${rows.length} 首）` }}</button>
-      <span v-if="submitting" class="text-sm text-gray-500">逐首提交中，请勿关闭页面</span>
+      >{{ notifying ? '正在发送通知...' : (submitting ? `提交中 ${progress.done}/${rows.length}...` : `提交审核（${rows.length} 首）`) }}</button>
+      <span v-if="notifying" class="text-sm text-gray-500">正在通知站长，请勿关闭页面</span>
+      <span v-else-if="submitting" class="text-sm text-gray-500">逐首提交中，请勿关闭页面</span>
     </div>
   </div>
 </template>
@@ -216,6 +217,9 @@ const props = defineProps<{
   albums: AlbumWithArtists[]
   /** 单首提交（父组件负责用户信息校验 + submitSubmissionV2 + 站长通知）；校验失败 throw VALIDATION_ABORT 中止整批 */
   onSubmit: (songData: any, batchId: string, batchSize: number) => Promise<void>
+  /** 批次结束通知（父组件负责调服务端 batch-notify 并按实际入库条数发一封站长通知）。
+   *  在本面板「提交中」状态下 await 它，成功页在它之后才出现，用户不会在通知发出前就走。 */
+  onNotify?: (batchId: string) => Promise<void>
 }>()
 const emit = defineEmits<{ done: [count: number, summary: { album: string; batchId: string }] }>()
 
@@ -401,6 +405,8 @@ async function onFilesChosen(e: Event) {
 
 // ---------- 提交 ----------
 const submitting = ref(false)
+/** 逐首提交已结束、正在等服务端发站长通知（这段时间仍保持「提交中」，成功页不出现） */
+const notifying = ref(false)
 const progress = reactive({ done: 0 })
 /** 当前批次 ID：首次提交生成；失败重试（列表未清空）沿用同一 ID，清空重来换新 */
 let currentBatchId: string | null = null
@@ -501,8 +507,20 @@ async function submitAll() {
     if (failed.length) {
       await ElMessageBox.alert(`成功提交 ${ok} 首，失败 ${failed.length} 首：${failed.join('、')}。失败的请稍后单独重投`, '批量提交结果', { type: 'warning' })
     }
-    if (ok > 0) emit('done', ok, { album: albumName.value.trim(), batchId })
-    else currentBatchId = null // 全军覆没：批次作废，下次重新生成
+    if (ok > 0) {
+      // 先等服务端把站长通知发出去，再让父组件切成功页：
+      // 用户看到「投稿成功」时通知已经发出，中途关闭/刷新页面的概率也被这段「提交中」挡住。
+      notifying.value = true
+      try {
+        await props.onNotify?.(batchId)
+      } catch (e) {
+        // 通知是旁路：失败只记日志，不拦投稿结果（服务端另有 mail_logs 留痕）
+        console.warn('批次通知失败（不影响投稿结果）:', e)
+      } finally {
+        notifying.value = false
+      }
+      emit('done', ok, { album: albumName.value.trim(), batchId })
+    } else currentBatchId = null // 全军覆没：批次作废，下次重新生成
   } catch (e: any) {
     if (e?.message !== VALIDATION_ABORT) ElMessage.error('提交失败：' + (e?.message || e))
     // 校验中止：不丢列表，用户补完信息再点提交
