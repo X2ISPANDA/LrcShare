@@ -2088,7 +2088,20 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 - **修复后复测**：`purge` 传歌曲 id + 不存在的版本 → 错误由「投稿不存在或不属于当前账号」变为「歌词版本不存在或不属于该歌曲」，证明确实走完兜底并命中投稿行；无任何数据变更（`subs=0`、版本与歌仍 `published`）。
 - **清理证明**：`songs` 796、`music_shares` 2（与测试前一致），测试歌/版本/分享/投稿/歌词行全 0；`s_xihong_023`、`s_jingye_002` 未受影响。
 
-**仍未覆盖**：`purge` 整条投稿（不带 `version_id`）的级联分支、分享恢复撞唯一索引的 `409 DUPLICATE_APPROVED`、越权 `purge` 他人版本的 403。
+**三条边界复测（同日，专用测试歌，四项断言全 PASS）**
+
+| 断言 | 结果 | 库内实测 |
+|---|---|---|
+| `purge` 整条投稿（不带 version_id）级联 | `200 purged` | 歌 / 版本 / 歌词行 / 投稿行 / published_refs 反查 全 0 |
+| 同上但歌上有他人版本 | `200 {purged:true, song_kept:true}` | 自己版本物理删除、投稿行删除；`ct_owner` 版本仍 published 且 3 行歌词完好、歌仍 published |
+| 分享恢复撞唯一索引 | `409 DUPLICATE_APPROVED` | A 仍在垃圾箱、B 保持在线，同 `(netease, test_purge_0002)` 在线 approved 仅 1 条 |
+| 越权 purge 他人版本 | `403 FORBIDDEN` | 站长版本与歌状态、歌词行均不变；投稿行未进垃圾箱 |
+
+唯一索引实测：`uq_music_shares_approved_platform (platform, platform_id)` 与 `uq_music_shares_approved_song (norm_title, norm_artist)`，均带 `status='approved' AND deleted_at IS NULL` 谓词。
+
+**清理证明**：四个总数回到基线 `songs 796 / music_shares 2 / lyric_versions 808 / submissions 159`，测试对象全 0；`s_xihong_023`、`s_jingye_002` 未受影响。
+
+**删除/恢复链路验收到此闭合**（request-delete / restore / purge / share-* 主线与三条边界均实测）。剩余未逐项验证的只有：分享恢复撞 `uq_music_shares_approved_song`（跨平台同曲名）这一支——与已验支共用同一段 409 映射，风险低。
 
 ### 2027-01-01 · 收尾验收：恢复演练 + 配额/无效 key + 专辑弹窗
 
