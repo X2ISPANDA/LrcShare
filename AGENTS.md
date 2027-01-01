@@ -29,7 +29,7 @@
 | 服务器 | `lrcshare@154.219.103.25`（Ubuntu 22.04.5，Node v22.24.0，Nginx 1.18.0） |
 | 代码 | `/opt/lrcshare/app/src`（**不是 git 仓库**，拷贝部署） |
 | 业务库 | `lrcshare_prod`（容器 `lrcshare-postgres`，宿主机 `127.0.0.1:15432`；2026-12-31 由 `lrcshare_restore_p3` 改名而来，改名时的配置备份与回滚脚本在服务器 `/root/dbrename-20261231/`） |
-| 认证/REST | `lrcshare-restore-gotrue:9998`、`lrcshare-restore-postgrest:8001`（**`restart=no`，重启不自启**；由 `/opt/lrcshare/restore/phase3/compose.yml` + `compose.auth.yml` 管理，project `lrcshare-restore-p3`，启动/重建必须同时带两个 `-f` 和 `--env-file /etc/lrcshare/data.env`） |
+| 认证/REST | `lrcshare-restore-gotrue:9998`、`lrcshare-restore-postgrest:8001`（容器自身 `restart=no`，由 **`lrcshare-restore-containers.service`** 开机兜底 `docker start` + 就绪探针，已 enable；unit 源文件在 `deploy/server/systemd/`；由 `/opt/lrcshare/restore/phase3/compose.yml` + `compose.auth.yml` 管理，project `lrcshare-restore-p3`，手工重建时必须同时带两个 `-f` 和 `--env-file /etc/lrcshare/data.env`） |
 | 云函数 | `lrcshare-api.service` → `127.0.0.1:3000` |
 | SSR | `lrcshare-web.service` → `127.0.0.1:3100` |
 | 入口 | Nginx 80/443；内部还原前缀 `127.0.0.1:8080` |
@@ -218,7 +218,7 @@ npm run build            # SSG 全量（会抓数据，慢）
 |---|---|
 | 境外站点超时、国内正常 | 查代理 7897；国内/本机/内网不通则查网络与服务 |
 | `psql: command not found` | 服务器无客户端，走 `docker exec` |
-| 重启后登录失效 | gotrue/postgrest 是 `restart=no` 手工容器 |
+| 重启后登录失效 | gotrue/postgrest 容器 `restart=no`，正常由 `lrcshare-restore-containers.service` 开机拉起；若该 unit 没跑起来：`sudo docker start lrcshare-restore-gotrue lrcshare-restore-postgrest` |
 | 部署刚结束那几秒全站 `SSR 渲染失败：找不到 dist/client/index.ssr.html` | 先看 `ls -dt /opt/lrcshare/app/src/dist-*` 是否只剩 1 个且 `dist` 指向它——清理脚本按 mtime 删过 live 版本（2026-12-31 已修：先 `readlink -f dist` 剔除）；同一 commit 被 Actions 与 auto-pull 各部署一次会触发这个问题，用 `DEPLOY_FORCE=1` 才重跑 |
 | 浏览器 `Failed to fetch` 但日志正常 | GoTrue CORS 不含 `apikey`，Nginx 接管 OPTIONS |
 | 提交类接口 403「请求来源不受信任」 | `AUTH_TRUSTED_ORIGINS` 不含当前 Origin：本地 vite dev 是 `17321`，本地 env 必须显式加 `http://localhost:17321,http://127.0.0.1:17321`；GET 不校验来源，所以「能读不能写」就是它 |

@@ -1,0 +1,21 @@
+[Unit]
+Description=LrcShare 认证/REST 容器开机自启（gotrue 9998 / postgrest 8001）
+Documentation=file:///opt/lrcshare/app/src/AGENTS.md
+# 这两个容器由手工 docker run 创建（restart=no），服务器重启后不会自启；
+# 缺了它们表现为「网站能开、但登录失败 / 后台列表全空 / 提交报 Failed to fetch」。
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# 幂等：已在运行的容器跳过（docker start 对运行中的容器会报错，不能直接用）
+ExecStart=/bin/bash -c 'for c in lrcshare-restore-gotrue lrcshare-restore-postgrest; do if [ "$(docker inspect -f "{{.State.Running}}" "$c" 2>/dev/null)" != "true" ]; then docker start "$c"; fi; done'
+# 就绪等待：最多 60 秒，等 gotrue /health 与 postgrest 根路径可用（失败不阻塞开机）
+ExecStartPost=/bin/bash -c 'for i in $(seq 1 30); do if curl -sf -o /dev/null http://127.0.0.1:9998/health && curl -sf -o /dev/null http://127.0.0.1:8001/; then exit 0; fi; sleep 2; done; exit 0'
+ExecStop=/usr/bin/docker stop lrcshare-restore-gotrue lrcshare-restore-postgrest
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

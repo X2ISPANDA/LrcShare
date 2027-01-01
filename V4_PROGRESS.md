@@ -2075,6 +2075,16 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 
 **未覆盖**：`purge`（彻底删除）在「历史歌 + 多版本」组合下未跑（会永久删数据，需专用测试歌）；`share-*` 三个动作未跑。
 
+### 2027-01-01 · 重启零操作：认证/REST 容器加 systemd 兜底自启
+
+**背景**：`lrcshare-restore-gotrue`(9998) / `lrcshare-restore-postgrest`(8001) 是手工 `docker run` 建的容器，`restart=no`。服务器重启后它们不会自启 → 表现为「网站能开、但登录失败 / 后台列表全空 / 提交报 Failed to fetch」，必须人工 `docker start`。
+
+**实测确认的其他自启项**（systemd `enabled` + `active`）：`lrcshare-api`、`lrcshare-web`、`nginx`、`lrcshare-health-check.timer`、`lrcshare-backup.timer`、`lrcshare-auto-pull.timer`；`lrcshare-postgres` 容器 `restart=unless-stopped`；`docker.service` 本身 enabled。
+
+**改动**：新增 `deploy/server/systemd/lrcshare-restore-containers.service`（oneshot + `RemainAfterExit`，`Requires/After=docker.service`，幂等 `docker start` 跳过运行中的容器，`ExecStartPost` 最多等 60 秒探 `9998/health` 与 `8001/`），服务器已 `install` 到 `/etc/systemd/system/` 并 `enable`。
+
+**验证**：`systemctl is-enabled/is-active` 均为 enabled/active；`docker ps` 显示两个容器仍 `Up 33 hours`（说明幂等分支生效、没有重启生产容器）。**未覆盖**：真·重启验证（需停服，未做）；若要做，代价是登录中断约十到数十秒。
+
 ### 2027-01-01 · 手机侧边菜单滑不到底 + 审核邮件过期备注
 
 **① 侧边菜单（三星 Internet 滑不到底，Chrome 正常）**
