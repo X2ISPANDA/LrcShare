@@ -2499,7 +2499,7 @@ sudo python3 /tmp/verify-compose-drift.py auth    # 差异总数: 0
 - API：`/v1/song/:id`、`/v1/lyric/:id` 新增 `lyric_version_id`，`buildLyricFields` 内以 `scopedMetas` 圈定单版本（顶层 comment、纯 ttml 兜底、ttml head 同步圈定）；版本号不存在返回 `404 lyric version not found`。格式转换仍是 API 原有合成路径（`lyric_format=line|enhanced|verbatim|ttml`），现在可以「指定任意版本 + 指定格式」。
 - 插件（`lyrico-plugin` 1.7.2 / versionCode 16）：`enrichSong` 收集 `lyric_versions`（只收有 `id` 的真实版本，TTML 派生的 enhanced/verbatim 不算）→ `expandVersions()` 把多版本歌拆成多条结果（`id = <songId>~<versionId>`，标题/艺术家/专辑一律不动，`fields.comment` 跟随版本署名）→ `getLyrics` 从 `song.id` 的 `~` 后缀还原版本（不依赖宿主回传 `internal`），所有详情请求带 `lyric_version_id`。
 - 验证（本地 `handleRequest` + SSH 隧道打真实库，插件用同步 `Platform.http` 桩驱动）：`超社会` 返回 2 条（`s_gai_002~lv_9b96…`=X2ISPANDA / `~lv_e6ed…`=洺南），各自 `getLyrics` 正常（两版正文完全相同、仅署名不同，已核对到行级差异）；`虎山行` 返回 2 条且内容确实不同——LRC 版 101 行纯文本（词级=false），TTML 版 64 行逐词数组（词级=true），证明「按版本 + 按格式」生效；单版本歌（`爱情disabled`）仍是 1 条、id 不变；不存在的 `lyric_version_id` 返回 404。
-- 未覆盖：新 API 代码尚未部署到生产（生产仍无 `lyric_version_id`，插件 1.7.2 对多版本歌会请求到 404，需先发 API 再发插件）；未在真机 Lyrico 跑过。
+- 未覆盖：新 API 代码尚未部署到生产（生产仍无 `lyric_version_id`，插件 1.7.2 对多版本歌会请求到 404，需先发 API 再发插件）。插件真机已由用户手机实测（1.7.1 装包验证通过）。
 
 ---
 
@@ -2529,7 +2529,7 @@ sudo python3 /tmp/verify-compose-drift.py auth    # 差异总数: 0
 - 代码已推 `main`（`aeea2cd..14c4774`），Actions 构建完成，`dist` 已切到 `dist-20270101091735`，`lrcshare-api` / `lrcshare-web` 均 active。
 - **踩到并记录**：DDL 后 PostgREST 报 `PGRST202 Could not find the function public.admin_search_songs(p_lyric_contributor, p_q)`——schema cache 未刷新，旧单参签名反而能调通。执行 `notify pgrst, 'reload schema'` 后恢复（已写入 `AGENTS.md` 坑速查）。
 - 线上验收：`/v1/song/s_gai_002?lyric_version_id=lv_e6ed3a87d58e&lyric_lines=1` → 200、`comment=本歌词来自于:洺南@lrcshare.com`、`lyric_versions=1`、`zh|original|60` 行；不传参数 → `comment=X2ISPANDA`（主版本）；不存在的版本 → 404；站点首页 200；`rpc/admin_search_songs('超社会','ct_owner')` → 200 且命中 `s_gai_002`；`_count('', 'ct_owner')` → 404（与明细一致）；旧单参调用仍 200（线上旧前端兼容）。
-- **仍未覆盖**：后台「只看含我的歌词版本」开关未在浏览器里点过（需站长登录）；`schema-graph.json` / `schema-history.json` 未重生成。
+- **仍未覆盖**：后台「只看含我的歌词版本」开关未在浏览器里点过（需站长登录，用户已确认可接受）；`schema-graph.json` 本次部署自动生成时跑在 `sql/60` 之前，快照里仍是旧签名（`p_q text`），已手工重跑 `gen-schema-graph.sh` 修正源码侧文件（68415 bytes，含 `p_q text, p_lyric_contributor text`），但 `dist` 已构建完毕，`/schema` 页要等下次部署重建才显示新签名（不影响库与后台功能）。
 
 
 
