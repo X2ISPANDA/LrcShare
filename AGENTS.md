@@ -29,7 +29,7 @@
 | 服务器 | `lrcshare@154.219.103.25`（Ubuntu 22.04.5，Node v22.24.0，Nginx 1.18.0） |
 | 代码 | `/opt/lrcshare/app/src`（**不是 git 仓库**，拷贝部署） |
 | 业务库 | `lrcshare_prod`（容器 `lrcshare-postgres`，宿主机 `127.0.0.1:15432`；2026-12-31 由 `lrcshare_restore_p3` 改名而来，改名时的配置备份与回滚脚本在服务器 `/root/dbrename-20261231/`） |
-| 认证/REST | `lrcshare-restore-gotrue:9998`、`lrcshare-restore-postgrest:8001`（容器自身 `restart=no`，由 **`lrcshare-restore-containers.service`** 开机兜底 `docker start` + 就绪探针，已 enable；unit 源文件在 `deploy/server/systemd/`；由 `/opt/lrcshare/restore/phase3/compose.yml` + `compose.auth.yml` 管理，project `lrcshare-restore-p3`，手工重建时必须同时带两个 `-f` 和 `--env-file /etc/lrcshare/data.env`） |
+| 认证/REST | `lrcshare-restore-gotrue:9998`、`lrcshare-restore-postgrest:8001`（容器自身 `restart=no`，由 **`lrcshare-restore-containers.service`** 开机兜底 `docker start` + 就绪探针，已 enable；unit 源文件在 `deploy/server/systemd/`；由 `/opt/lrcshare/restore/phase3/compose.yml` + `compose.auth.yml` 管理，project `lrcshare-restore-p3`，手工重建时必须同时带两个 `-f` 和 `--env-file /etc/lrcshare/data.env`；**compose 与线上容器零差异**（2027-01-01 `deploy/server/ops/verify-compose-drift.py` 校验），仓库镜像 `deploy/server/compose/`，照文件重建即可复现） |
 | 云函数 | `lrcshare-api.service` → `127.0.0.1:3000` |
 | SSR | `lrcshare-web.service` → `127.0.0.1:3100` |
 | 入口 | Nginx 80/443；内部还原前缀 `127.0.0.1:8080` |
@@ -231,7 +231,8 @@ npm run build            # SSG 全量（会抓数据，慢）
 | 备份文件在但恢复失败 | 只看文件大小，没跑 `pg_restore -l` |
 | 告警邮件发不出 | QQ SMTP 需 `AUTH=LOGIN` |
 | PowerShell 下 ssh 报 `-InputFormat` | 复杂命令写成脚本再 `scp` |
-| 改了容器 env（库名 / 密钥）后不生效 | 容器 env 在创建时固化，`docker restart` 改不了，必须 `docker rm` + 按 `docker inspect` 的**实际**参数重建；`restore/phase3/compose.auth.yml` 已与在跑的 gotrue 漂移（`GOTRUE_SITE_URL` / `API_EXTERNAL_URL` 是 `https://lrcshare.com`，compose 里写的却是 `127.0.0.1`），重建一律以实际容器为准 |
+| 改了容器 env（库名 / 密钥）后不生效 | 容器 env 在创建时固化，`docker restart` 改不了，必须删容器重建。**重建照文件即可**：`cd /opt/lrcshare/restore/phase3 && sudo docker compose -p lrcshare-restore-p3 -f compose.yml -f compose.auth.yml --env-file /etc/lrcshare/data.env up -d --force-recreate`（两个 `-f` 缺一不可，少了 `compose.auth.yml` 就没有 gotrue 段）。改前先跑 `deploy/server/ops/verify-compose-drift.py` 确认零差异，改后必须同步仓库镜像 `deploy/server/compose/`（sha256 两侧一致） |
+| 照旧文件重建认证/REST 得到端口 8000/9999、gotrue `v2.199.0`、连 `postgres` 库的容器 | 那是**从未部署过**的旧设计：`/opt/lrcshare/compose/docker-compose.yml` 的 `postgrest`/`gotrue` 段、本机 `backup/phase2/` 与 `backup/phase4/` 的 `docker-compose.yml`、`backup/phase3/compose.restore.yml`（库名还写着已改名的 `lrcshare_restore_p3`）。权威文件只有 `/opt/lrcshare/restore/phase3/compose.yml` + `compose.auth.yml`（仓库镜像 `deploy/server/compose/`），见运维手册 3.1.5 |
 | 恢复库后站点「能连库但读不到数据」、接口全 500 | 恢复丢了权限：`db/export_schema.sql` 不导出 GRANT，`db-restore.mjs` 又是 `DROP SCHEMA public` 后重放。恢复完必须重放 `db/grants.sql`（JSON 链已自动执行；`pg_restore` 流程见运维手册 7.3）。新增表/函数后要重新生成该基线，否则新对象没授权 |
 | 贡献者页头像全是默认图 | 头像推导**存在两份实现**：RPC `get_public_contributor_profiles` / `get_public_contributors`（SQL，见 `sql/56`）与 `_lib/comments-store.mjs`（JS）。改一处必须同步另一处，否则贡献者页与评论区头像不一致；账号 `image` 常见是**空字符串**而非 NULL，统计「有头像」要用 `NULLIF(image,'')` 而非 `count(image)` |
 | 后台登录了但所有列表「共 0 条」、写入像成功却没落库 | 后台数据走了 `anon key + RLS` 而不是服务端代理。现在唯一入口是 `POST /api/admin/data`（`netlify/functions/admin-data.mjs`，service_role + is_owner）与浏览器客户端 `src/lib/adminDb.ts`；`supabaseAdmin` 已删除，禁止在后台页面直连数据库。报「后台不允许访问该表」= 新表没加进 `admin-data.mjs` 的 `TABLES` 白名单 |

@@ -2186,3 +2186,50 @@ GitHub Actions API 查询 `X2ISPANDA/LrcShare`：`db-backup.yml` 与 `db-sync.ym
 **未推送。**
 
 **未推送。**
+
+### 2027-01-01 · 认证/REST 容器启动参数固化进 compose + 仓库镜像（迁移可复现）
+
+**背景**：`lrcshare-restore-gotrue:9998` / `lrcshare-restore-postgrest:8001` 是手工 `docker run` 创建的，容器参数只存在于 `docker inspect` 里；仓库里能找到的 compose 全是**旧设计**（`backup/phase2|phase4`、服务器 `/opt/lrcshare/compose/docker-compose.yml` 的 `gotrue`/`postgrest` 段：端口 8000/9999、gotrue `v2.199.0`、连 `postgres` 库、`GOTRUE_DISABLE_SIGNUP=false`、`PGRST_DB_EXTRA_SEARCH_PATH` 缺 `extensions`）。另外 `backup/phase3/compose*.yml` 指向**已改名**的库 `lrcshare_restore_p3`。迁移时照任何一份重建都会得到与线上不同的容器。
+
+**做了什么（全程只读 inspect + 写文件，未重建/未重启/未停止任何容器）**
+1. `docker inspect` 抓全量：image / Cmd / Entrypoint / PortBindings / NetworkMode / RestartPolicy / Healthcheck / Mounts / Labels / env 键值（值只在服务器侧处理，未回显）。
+2. 结论：服务器上的 `/opt/lrcshare/restore/phase3/compose.yml` + `compose.auth.yml` **本身已与线上一致**（漂移只在仓库侧与旧 project）。把这两份**逐字节**拉进仓库 `deploy/server/compose/`（`sha256sum` 两侧相同）。
+3. `/etc/lrcshare/data.env` 补齐 6 个 `SMTP_*` 键（原靠 compose 的 `${SMTP_xxx:-默认}` 兜底）。**只追加不改已有值**：改前 `sudo cp -p` 备份 `/root/data.env.bak.20270101-041232`（279 B, 600 root:root，sha256 `301852eb…`），追加后**前 279 字节 sha256 与备份完全相同**（证明已有值一字未动）。
+4. 新增 `deploy/server/ops/verify-compose-drift.py`：把 `docker compose config` 结果与 `docker inspect` 逐项比对（含 healthcheck 时长换算成 ns、镜像默认 Cmd/Entrypoint 回退），只输出键名与值哈希前缀，不打印明文。退出码 0/1 可接巡检。
+
+**干跑校验（未启动容器）**
+
+```bash
+cd /opt/lrcshare/restore/phase3
+sudo docker compose -p lrcshare-restore-p3 -f compose.yml -f compose.auth.yml \
+  --env-file /etc/lrcshare/data.env config -q      # exit=0，无警告
+sudo python3 /tmp/verify-compose-drift.py          # 差异总数: 0
+```
+
+零差异验收（`config` 解析值 vs `docker inspect` 实测）：
+
+| 比对项 | postgrest | gotrue | 结果 |
+|---|---|---|---|
+| image | `postgrest/postgrest:v16.6` | `supabase/gotrue:v2.198.0` | 一致 |
+| cmd | `["/bin/postgrest"]`（镜像默认） | `["serve"]` | 一致 |
+| entrypoint | 未设置（镜像默认 null） | `["/usr/local/bin/gotrue"]` | 一致 |
+| restart | `no` | `no` | 一致（有意保持，见下） |
+| network | `lrcshare-data-internal` | 同 | 一致 |
+| ports | `127.0.0.1:8001→3000` | `127.0.0.1:9998→9999` | 一致 |
+| 挂载 | 无 | 无 | 一致 |
+| healthcheck | `Test:["NONE"]` | `wget --spider /health`，10s/5s/10/20s | 一致 |
+| env 键集合 | 7 个 | 24 个 | 一致 |
+| env 值 | 逐键比对（含 DB 连接串口令） | 同 | 一致（哈希相同） |
+
+**`restart` 保持 `no` 的判断**：自启由 `lrcshare-restore-containers.service`（oneshot + 就绪探针）负责，是单一来源。改成 `unless-stopped` 会让 docker 守护进程先拉起容器、unit 里的 `docker start` 变空转，两套机制语义重叠且启动早于 `network-online.target`（gotrue 连不上 PG 会进重启循环）。`lrcshare-postgres` 用 `unless-stopped` 是因为它由 `lrcshare-data` project 统一管理，两种模式不要互相套用。
+
+**文档同步**：`运维手册.md` 3.1 整节重写（3.1.1 实测参数表 / 3.1.2 重建与干跑命令 / 3.1.3 data.env 键 / 3.1.4 restart 判断 / 3.1.5 已废弃文件 / 3.1.6 postgres compose 待镜像）、1.2 端口表、6.2 环境文件表、10.2 唯一实现位置新增一行；`AGENTS.md` 2.1 认证/REST 行 + 第 6 节坑速查（改掉「compose.auth.yml 已漂移，以实际容器为准」的旧结论，补一条「照旧文件重建会得到 8000/9999 容器」）。
+
+**未覆盖 / 风险**
+1. **真重建未做**（`up -d --force-recreate`）——按约束不动生产。因此「重建后 gotrue/postgrest 能正常服务」只由 `config` + `inspect` 比对保证，未做实际停机重建演练；风险窗口在重建瞬间（两个容器短暂不可用，Nginx 反代会 502，登录与后台列表受影响）。
+2. `lrcshare-postgres` 的 compose（`/opt/lrcshare/compose/docker-compose.yml`，含 `pgdata`/`init`/`pgssl` 挂载与 TLS 参数）**仍未镜像进仓库**：迁移时只能从服务器抄，且该文件里的 `gotrue`/`postgrest` 两段是废弃的旧设计，抄的时候只能取 `postgres` 段。
+3. 旧文件（服务器 `/opt/lrcshare/compose/docker-compose.yml` 的两段、本机 `backup/phase2|phase4|phase3`）**未删除也未加废弃标记**，仅在文档里登记为废弃——有人照它 `up` 仍会造出错误容器（服务器侧改动需单独确认）。
+
+**下一步（需确认）**：① 安排一次低峰期真重建演练（停 30 秒内），验证重建后登录/列表/`/rest/v1` 正常；② 把 postgres 的 compose 也镜像进 `deploy/server/compose/`；③ 把 `verify-compose-drift.py` 接进 `health-check.sh` 或独立 timer（漂移即告警）。
+
+**未推送。**

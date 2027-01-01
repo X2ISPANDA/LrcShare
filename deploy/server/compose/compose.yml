@@ -1,0 +1,26 @@
+name: lrcshare-restore-p3
+
+services:
+  postgrest-restore:
+    image: postgrest/postgrest:v16.6
+    container_name: lrcshare-restore-postgrest
+    restart: "no"
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${AUTHENTICATOR_PASSWORD}@lrcshare-postgres:5432/lrcshare_prod
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_DB_EXTRA_SEARCH_PATH: public,extensions
+      PGRST_SERVER_PORT: "3000"
+    networks:
+      - data-internal
+    ports:
+      - "127.0.0.1:8001:3000"
+    healthcheck:
+      disable: true
+
+networks:
+  data-internal:
+    name: lrcshare-data-internal
+    external: true
