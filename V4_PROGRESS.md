@@ -2411,9 +2411,21 @@ sudo python3 /tmp/verify-compose-drift.py auth    # 差异总数: 0
 3. 前端：[`api.ts`](./src/lib/api.ts) 新增 `notifyBatchSubmission(batchId)`；[`SubmitView.vue`](./src/views/SubmitView.vue) 的 `onBatchDone`（`BatchSubmitPanel` 的 `emit('done')`，即整批循环真正结束后）调用一次，fire-and-forget，失败只 `console.warn`，不影响投稿结果。
 4. 路由：`netlify.toml` redirect + [`deploy/server.mjs`](./deploy/server.mjs) 路由表各加一条（两处必须同时加，否则自建服务器 404）。
 
-**验证**：`node --check` 三个改动文件通过；`npm run type-check` 通过；生产实测见下一节。
+**验证（生产，`DEPLOYED_COMMIT=3dcecf6`，真实 HTTP + 真实 SMTP，测试数据已清）**
 
-**未覆盖 / 风险**：① 批次幂等窗口 12 小时且按「标题（专辑+数量）」判定——同一天用同一专辑名、同样首数再投一批会被判为已通知（概率低，且只会少发一封站长通知，不影响审核）；② 用户如果在批次循环中被强关页面，`onBatchDone` 不会执行 → 这一批不会被通知（与旧前端行为一致，后台列表仍能看到待审条目）。
+| 场景 | 结果 |
+|---|---|
+| 同一批次逐首提交 3 首，第 3 首故意缺歌词 | 前两首 `201`，第三首 `400 缺少歌词`（不入库） |
+| 逐首提交期间是否已有站长通知 | `mail_logs` **无任何新记录** → 证明「首条落库即发」已移除 |
+| 批次结束调 `POST /api/submissions/batch-notify` | `{sent:true, count:2}`；`mail_logs` 1 条 `notify / sent / lrcshare@qq.com`，主题「【LrcShare】批量投稿：《E2E测试专辑…》等 2 首歌曲 待审核」→ **数量=实际入库 2 首，不是计划数 3** |
+| 重复调用（幂等） | `{sent:false, skipped:true, reason:'该批次已通知过'}`，`mail_logs` 仍是 1 条 |
+| 不存在的批次 | `{sent:false, count:0, reason:'批次不存在或无投稿'}`，不发信 |
+| 非法 `batch_id`（`"123"`） | `400 批次 ID 格式无效` |
+| 不带会话调用（越权） | `401 请先登录`，不发信 |
+| 清理 | 删除该批 2 条投稿与测试窗口 `mail_logs`；`submissions` 回到 `approved 141 / rejected 19`、`mail_logs` 14（基线） |
+| 静态检查 | `node --check`（3 个 mjs）、`npm run type-check`、`npm run build:client` 全部通过 |
+
+**未覆盖 / 风险**：① 批次幂等窗口 12 小时且按「标题（专辑+数量）」判定——同一天用同一专辑名、同样首数再投一批会被判为已通知（概率低，只会少发一封站长通知，不影响审核）；② 用户如果在批次循环中被强关页面，`onBatchDone` 不会执行 → 这一批不会被通知（与旧前端行为一致，后台列表仍能看到待审条目）。
 
 ---
 
