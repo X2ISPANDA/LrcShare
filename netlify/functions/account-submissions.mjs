@@ -1396,9 +1396,13 @@ async function handleRestore({ accountId, account, body }) {
  *   最后一个版本且歌由本条投稿创建，才走现有整歌级联（歌曲/评论/专辑/艺术家/投稿行）。
  * - 不带 version_id：整条投稿彻底删除（现有逻辑，需先进垃圾箱）。
  */
-async function handlePurge({ accountId, body }) {
+async function handlePurge({ accountId, account, body }) {
   const versionId = text(body.version_id, 100)
-  const row = await loadOwnSubmission(text(body.id, 100), accountId)
+  // 与 request-delete / restore 用同一条兜底链：投稿 id → 按已发布产物反查 → 历史歌补建载体行。
+  // 三条链查找规则必须一致，否则同一首歌会出现「删得掉、恢复得回、却彻底删不掉」
+  // （2027-01-01 生产实测：request-delete 200，purge 传歌曲 id 直接 404）。
+  let row = (await loadOwnSubmission(text(body.id, 100), accountId)) || (await loadOwnSubmissionByPublishedSong(text(body.id, 100), accountId))
+  if (!row) row = await createCarrierSubmission({ accountId, account, songId: text(body.id, 100), versionId })
   if (!row) throw badRequest('投稿不存在或不属于当前账号', 404)
 
   if (versionId) {
