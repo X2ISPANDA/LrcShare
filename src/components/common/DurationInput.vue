@@ -223,16 +223,23 @@ watch(() => props.modelValue, v => syncFromOutside(v), { immediate: true })
 }
 
 /* ===== small 尺寸（后台表格：高 24px / 12px，与 el-input small 对齐） ===== */
+/* 表格列宽有限，三框必须比 default 更紧凑：间距 2px、毫秒框 32px、分隔符压窄，
+   否则分/秒会被毫秒框挤成两三个像素、数字互相贴住 */
+.is-el.is-small.duration-input {
+  gap: 2px;
+}
 .is-el.is-small .di-field {
   height: 24px;
+  padding: 0 2px;
   font-size: 12px;
   border-radius: 4px;
 }
 .is-el.is-small .di-sep {
-  font-size: 12px;
+  font-size: 11px;
+  margin: 0 -1px;
 }
 .is-el.is-small .di-ms {
-  flex: 0 0 38px;
+  flex: 0 0 32px;
 }
 
 /* ===== 投稿页原生样式（与 SubmitView 输入框同款：灰边圆角、粉色 focus ring） ===== */

@@ -420,7 +420,7 @@
           </template>
           <template #default="{ row }"><el-input v-model="row.sd.track" size="small" /></template>
         </el-table-column>
-        <el-table-column width="80" label="时长">
+        <el-table-column width="128" label="时长">
           <!-- 时长统一走组件（small 尺寸适配表格） -->
           <template #default="{ row }"><DurationInput v-model="row.sd.duration" size="small" /></template>
         </el-table-column>

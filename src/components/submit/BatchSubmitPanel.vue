@@ -163,7 +163,7 @@
         <el-table-column label="曲目号" width="80">
           <template #default="{ row }"><el-input v-model="row.track" size="small" placeholder="选填" /></template>
         </el-table-column>
-        <el-table-column label="时长" width="90">
+        <el-table-column label="时长" width="128">
           <!-- 时长统一走组件（small 尺寸适配表格） -->
           <template #default="{ row }"><DurationInput v-model="row.duration" size="small" /></template>
         </el-table-column>

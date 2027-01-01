@@ -34,7 +34,7 @@
         <el-table-column label="专辑" min-width="130" show-overflow-tooltip>
           <template #default="{ row }">{{ albumMap.get(row.album_id)?.name || '—' }}</template>
         </el-table-column>
-        <el-table-column label="时长" width="75">
+        <el-table-column label="时长" width="96">
           <template #default="{ row }">{{ row.duration || '—' }}</template>
         </el-table-column>
         <el-table-column label="创建时间" width="105" prop="created_at" sortable="custom">
